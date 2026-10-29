@@ -120,7 +120,7 @@ public final class PlaybackEngine {
     }
 
     /// Streams DASH: fetch → decode → schedule, keeping ≤ 3 segments queued in the player node.
-    public func loadStream(manifest: DashManifest, initSegment: [UInt8], bitDepth: Int?,
+    public func loadStream(manifest: DashManifest, initSegment: [UInt8], bitDepth: Int?, startFrame: Int64 = 0,
                            fetch: @escaping @Sendable (URL) async throws -> [UInt8]) async throws -> LoadedTrack {
         stop()
         streamTask?.cancel()
@@ -140,7 +140,7 @@ public final class PlaybackEngine {
                                  channels: Int(format.channelCount), bitDepth: bitDepth, frames: Int64(manifest.totalSamples))
         track = loaded
         streamSource = StreamSource(manifest: manifest, makeDecoder: makeDecoder, fetch: fetch)
-        try startStreaming(atFrame: 0)
+        try startStreaming(atFrame: min(max(startFrame, 0), max(loaded.frames - 1, 0)))
         try player.playAudio()
         state = .playing
         return loaded
