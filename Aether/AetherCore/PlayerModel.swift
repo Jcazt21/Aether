@@ -79,7 +79,7 @@ final class PlayerModel {
         load(queue.current, autoplay: true)
     }
 
-    func preview(_ track: TidalTrack, client: HiFiClient) {
+    func preview(_ track: TidalTrack, client: HiFiClient, startFraction: Double = PreviewStart.defaultFraction) {
         if previewingTrackID == track.id, current != nil { toggle(); return }
         previewTask?.cancel()
         previewingTrackID = track.id
@@ -91,7 +91,9 @@ final class PlayerModel {
                 let info = try await client.playbackInfo(trackID: track.id, quality: .lossless)
                 let manifest = try info.dashManifest()
                 let (initData, _) = try await session.data(from: manifest.initializationURL)
-                _ = try await engine.loadStream(manifest: manifest, initSegment: [UInt8](initData), bitDepth: info.bitDepth) { url in
+                let startFrame = PreviewStart.frame(fraction: startFraction, totalFrames: Int64(manifest.totalSamples))
+                _ = try await engine.loadStream(manifest: manifest, initSegment: [UInt8](initData), bitDepth: info.bitDepth,
+                                                startFrame: startFrame) { url in
                     [UInt8](try await session.data(from: url).0)
                 }
                 current = NowPlaying(url: manifest.initializationURL, title: track.displayTitle, artist: track.allArtistNames,
@@ -107,6 +109,7 @@ final class PlayerModel {
                 guard !Task.isCancelled else { return }
                 guard let url = try? await previewCache.file(for: track, client: client), previewingTrackID == track.id else { return }
                 play(urls: [url], startAt: 0)
+                engine.seek(to: startFraction * duration)
                 previewingTrackID = track.id
             }
         }
