@@ -153,16 +153,7 @@ public final class PlaybackEngine {
         let manifest = source.manifest
         let decoder = try source.makeDecoder()
         let fetch = source.fetch
-        let scale = manifest.timescale == manifest.sampleRate ? 1.0 : Double(manifest.sampleRate) / Double(manifest.timescale)
-        var index = 0
-        var segmentStart: Int64 = 0
-        for duration in manifest.segmentDurations {
-            let frames = Int64(Double(duration) * scale)
-            if segmentStart + frames > frame { break }
-            segmentStart += frames
-            index += 1
-        }
-        index = min(index, max(manifest.segmentCount - 1, 0))
+        let (index, segmentStart) = manifest.segmentLocation(forFrame: frame)
         let skip = AVAudioFrameCount(max(min(frame - segmentStart, track.frames), 0))
         startFrame = segmentStart + Int64(skip)
         generation += 1

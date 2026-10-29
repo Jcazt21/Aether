@@ -24,6 +24,21 @@ public struct DashManifest: Equatable, Sendable {
         return timescale == sampleRate ? units : units * UInt64(sampleRate) / UInt64(timescale)
     }
 
+    /// The segment containing PCM `frame` and the frame at which that segment starts.
+    /// Frames at or past the end resolve to the last segment.
+    public func segmentLocation(forFrame frame: Int64) -> (index: Int, startFrame: Int64) {
+        let scale = timescale == sampleRate ? 1.0 : Double(sampleRate) / Double(timescale)
+        var index = 0
+        var start: Int64 = 0
+        for duration in segmentDurations {
+            let frames = Int64(Double(duration) * scale)
+            if start + frames > frame || index == segmentCount - 1 { break }
+            start += frames
+            index += 1
+        }
+        return (index, start)
+    }
+
     /// "FLAC_HIRES,44100,24" → 24.
     public var bitDepth: Int? { representationID.split(separator: ",").last.flatMap { Int($0) } }
 
