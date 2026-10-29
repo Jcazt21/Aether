@@ -43,6 +43,12 @@ struct PlayQueue: Equatable {
     mutating func previous() -> URL? { guard index > 0 else { return nil }; index -= 1; return current }
 }
 
+private struct PreparedStream: Sendable {
+    let info: PlaybackInfo
+    let manifest: DashManifest
+    let initSegment: [UInt8]
+}
+
 @MainActor
 @Observable
 final class PlayerModel {
@@ -61,6 +67,8 @@ final class PlayerModel {
     @ObservationIgnored private let preferences: Preferences
     @ObservationIgnored private let previewSession = URLSession(configuration: .ephemeral)
     @ObservationIgnored private var previewTask: Task<Void, Never>?
+    @ObservationIgnored private var prefetched = PrefetchCache<Int, PreparedStream>(capacity: 4)
+    @ObservationIgnored private var prefetchTasks: [Int: Task<Void, Never>] = [:]
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     // @Observable does not support `lazy`: assigned once at the end of init.
     @ObservationIgnored private(set) var nowPlaying: NowPlayingBridge!
@@ -91,11 +99,13 @@ final class PlayerModel {
             defer { if previewingTrackID == track.id { isPreparingPreview = false } }
             let session = previewSession
             do {
-                let info = try await client.playbackInfo(trackID: track.id, quality: .lossless)
-                let manifest = try info.dashManifest()
-                let (initData, _) = try await session.data(from: manifest.initializationURL)
+                let prepared: PreparedStream
+                if let hit = prefetched.get(track.id) { prepared = hit } else {
+                    prepared = try await Self.prepare(trackID: track.id, client: client, session: session)
+                }
+                let (info, manifest, initData) = (prepared.info, prepared.manifest, prepared.initSegment)
                 let startFrame = PreviewStart.frame(fraction: startFraction, totalFrames: Int64(manifest.totalSamples))
-                _ = try await engine.loadStream(manifest: manifest, initSegment: [UInt8](initData), bitDepth: info.bitDepth,
+                _ = try await engine.loadStream(manifest: manifest, initSegment: initData, bitDepth: info.bitDepth,
                                                 startFrame: startFrame) { url in
                     [UInt8](try await session.data(from: url).0)
                 }
@@ -123,6 +133,30 @@ final class PlayerModel {
                 previewingTrackID = track.id
             }
         }
+    }
+
+    /// Warms the stream metadata (playback info, manifest, init segment) of `tracks` so a later `preview` skips the round trips.
+    /// Anything prefetched earlier but absent from `tracks` is cancelled.
+    func prefetch(_ tracks: [TidalTrack], client: HiFiClient) {
+        let wanted = Set(tracks.map(\.id))
+        for (id, task) in prefetchTasks where !wanted.contains(id) { task.cancel(); prefetchTasks[id] = nil }
+        let session = previewSession
+        for track in tracks where prefetchTasks[track.id] == nil && prefetched.get(track.id) == nil {
+            let id = track.id
+            prefetchTasks[id] = Task {
+                defer { prefetchTasks[id] = nil }
+                guard let prepared = try? await Self.prepare(trackID: id, client: client, session: session),
+                      !Task.isCancelled else { return }
+                prefetched.insert(prepared, for: id)
+            }
+        }
+    }
+
+    private nonisolated static func prepare(trackID: Int, client: HiFiClient, session: URLSession) async throws -> PreparedStream {
+        let info = try await client.playbackInfo(trackID: trackID, quality: .lossless)
+        let manifest = try info.dashManifest()
+        let (data, _) = try await session.data(from: manifest.initializationURL)
+        return PreparedStream(info: info, manifest: manifest, initSegment: [UInt8](data))
     }
 
     func toggle() {

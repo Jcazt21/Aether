@@ -41,6 +41,7 @@ struct TrackTable: View {
                       (try? await Task.sleep(for: .milliseconds(150))) != nil else { return }
                 player.preview(track, client: store.currentClient)
             }
+            .onChange(of: selection) { _, ids in prefetchNeighbours(of: ids) }
             .onKeyPress(.space) { player.toggle(); return .handled }
             .onKeyPress(.leftArrow) { player.skip(by: -15); return .handled }
             .onKeyPress(.rightArrow) { player.skip(by: 15); return .handled }
@@ -59,6 +60,16 @@ struct TrackTable: View {
                 store.requestEnqueue(tracks.filter { ids.contains($0.id) })
             }
         }
+    }
+
+    /// Warms the rows above and below the single selected one, so ↑/↓ lands on a track that is already resolved.
+    private func prefetchNeighbours(of ids: Set<Int>) {
+        guard ids.count == 1, let id = ids.first, let i = tracks.firstIndex(where: { $0.id == id }) else {
+            player.prefetch([], client: store.currentClient)
+            return
+        }
+        let near = [i - 1, i + 1].filter { tracks.indices.contains($0) }.map { tracks[$0] }
+        player.prefetch(near, client: store.currentClient)
     }
 
     private var header: some View {
