@@ -4,6 +4,7 @@ import SwiftUI
 struct HarvesterSearchView: View {
     @Environment(HarvesterStore.self) private var store
     @FocusState private var searchFocused: Bool
+    @State private var focusTable = false
 
     var body: some View {
         @Bindable var store = store
@@ -39,6 +40,7 @@ struct HarvesterSearchView: View {
                     TextField("Search Tidal", text: $store.searchQuery)
                         .textFieldStyle(.plain)
                         .focused($searchFocused)
+                        .onKeyPress(.downArrow) { moveFocusToTable() ? .handled : .ignored }
                         .frame(width: 200)
                     if !store.searchQuery.isEmpty {
                         Button { store.searchQuery = "" } label: { Image(systemName: "xmark.circle.fill") }
@@ -63,6 +65,14 @@ struct HarvesterSearchView: View {
         }
     }
 
+    /// ↓ in the search field hands focus to the results and highlights the first row, which starts its preview.
+    private func moveFocusToTable() -> Bool {
+        guard store.searchScope == .tracks, let first = store.trackResults.first else { return false }
+        if store.selectedTrackIDs.isEmpty { store.selectedTrackIDs = [first.id] }
+        focusTable = true
+        return true
+    }
+
     @ViewBuilder private var content: some View {
         @Bindable var store = store
         if let error = store.searchError {
@@ -74,7 +84,7 @@ struct HarvesterSearchView: View {
         } else {
             switch store.searchScope {
             case .tracks:
-                TrackTable(tracks: store.trackResults, selection: $store.selectedTrackIDs)
+                TrackTable(tracks: store.trackResults, selection: $store.selectedTrackIDs, focusRequest: $focusTable)
                     .safeAreaInset(edge: .top, spacing: 0) {
                         if let playlist = store.playlistImport { PlaylistBanner(playlist: playlist) }
                     }

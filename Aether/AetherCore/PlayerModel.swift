@@ -53,6 +53,8 @@ final class PlayerModel {
     var meteringVisible = false { didSet { engine.setMetering(meteringVisible) } }
     private(set) var previewingTrackID: Int?
     private(set) var isPreparingPreview = false
+    /// Set when neither the stream nor the cached-file fallback could play `trackID`.
+    private(set) var previewFailure: (trackID: Int, reason: String)?
     @ObservationIgnored private let previewCache = PreviewCache()
 
     @ObservationIgnored let engine = PlaybackEngine()
@@ -84,6 +86,7 @@ final class PlayerModel {
         previewTask?.cancel()
         previewingTrackID = track.id
         isPreparingPreview = true
+        previewFailure = nil
         previewTask = Task {
             defer { if previewingTrackID == track.id { isPreparingPreview = false } }
             let session = previewSession
@@ -107,7 +110,14 @@ final class PlayerModel {
                 }
             } catch {
                 guard !Task.isCancelled else { return }
-                guard let url = try? await previewCache.file(for: track, client: client), previewingTrackID == track.id else { return }
+                guard previewingTrackID == track.id else { return }
+                let url: URL
+                do { url = try await previewCache.file(for: track, client: client) } catch {
+                    guard !Task.isCancelled else { return }
+                    previewFailure = (track.id, error.localizedDescription)
+                    return
+                }
+                guard previewingTrackID == track.id else { return }
                 play(urls: [url], startAt: 0)
                 engine.seek(to: startFraction * duration)
                 previewingTrackID = track.id
