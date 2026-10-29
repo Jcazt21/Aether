@@ -7,6 +7,8 @@ import SwiftUI
 struct TrackTable: View {
     let tracks: [TidalTrack]
     @Binding var selection: Set<Int>
+    /// Optional per-track caption (track id → text), e.g. the source title of a weak playlist-import match.
+    var notes: [Int: String] = [:]
     /// Set to true by a parent (e.g. ↓ in the search field) to move keyboard focus into the list.
     var focusRequest: Binding<Bool> = .constant(false)
     @Environment(HarvesterStore.self) private var store
@@ -117,6 +119,9 @@ struct TrackTable: View {
                 }
                 if let version = track.version, !version.isEmpty {
                     Text(version).font(.callout.weight(.medium)).foregroundStyle(.primary).lineLimit(1)
+                }
+                if let note = notes[track.id] {
+                    Text(note).font(.callout).foregroundStyle(.orange).lineLimit(1)
                 }
                 if player.previewingTrackID == track.id, player.current != nil {
                     previewProgress

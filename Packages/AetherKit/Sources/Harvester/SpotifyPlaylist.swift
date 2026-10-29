@@ -76,19 +76,46 @@ public enum SpotifyImport {
     }
 }
 
+public enum MatchConfidence: Sendable, Equatable {
+    case confident, uncertain
+}
+
+public struct MatchResult: Sendable, Equatable {
+    public let track: TidalTrack
+    public let score: Double
+    public var confidence: MatchConfidence { score >= TrackMatcher.confidentThreshold ? .confident : .uncertain }
+}
+
 /// Picks the Tidal track that best matches a Spotify title + artists; nil when nothing is convincing.
 public enum TrackMatcher {
-    public static func best(for wanted: SpotifyTrack, in candidates: [TidalTrack]) -> TidalTrack? {
-        var best: (track: TidalTrack, score: Double)?
+    static let confidentThreshold = 0.8
+    static let minimumScore = 0.6
+    /// Versions that are the same recording as the plain title, so they cost nothing.
+    private static let neutralVersions: Set<String> = ["originalmix", "extendedmix", "original", "album version"]
+
+    public static func rank(for wanted: SpotifyTrack, in candidates: [TidalTrack]) -> MatchResult? {
+        var best: MatchResult?
         for candidate in candidates {
             let title = similarity(candidate.displayTitle, wanted.title)
             guard title >= 0.5 else { continue }
             let artist = similarity(candidate.allArtistNames, wanted.artists)
-            let score = title * 0.6 + artist * 0.4
-            if score > (best?.score ?? -1) { best = (candidate, score) }
+            let score = title * 0.6 + artist * 0.4 - versionPenalty(candidate, wanted: wanted)
+            if score > (best?.score ?? -1) { best = MatchResult(track: candidate, score: score) }
         }
-        guard let best, best.score >= 0.6 else { return nil }
-        return best.track
+        guard let best, best.score >= minimumScore else { return nil }
+        return best
+    }
+
+    public static func best(for wanted: SpotifyTrack, in candidates: [TidalTrack]) -> TidalTrack? {
+        rank(for: wanted, in: candidates)?.track
+    }
+
+    /// A remix the playlist never asked for is a different record, however close the title.
+    private static func versionPenalty(_ candidate: TidalTrack, wanted: SpotifyTrack) -> Double {
+        guard let version = candidate.version, !normalize(version).isEmpty else { return 0 }
+        let key = normalize(version)
+        if neutralVersions.contains(key) || normalize(wanted.title).contains(key) { return 0 }
+        return 0.15
     }
 
     static func similarity(_ a: String, _ b: String) -> Double {

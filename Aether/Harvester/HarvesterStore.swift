@@ -6,13 +6,31 @@ import HiFiClient
 import Observation
 import UserNotifications
 
+enum ImportStatus: Equatable {
+    case confident, uncertain, missing
+}
+
+/// One source track from the playlist, in playlist order, with what Tidal offered for it.
+struct ImportRow: Equatable, Identifiable {
+    let id: Int
+    let source: SpotifyTrack
+    var match: TidalTrack?
+    var status: ImportStatus
+    var sourceLabel: String { "\(source.artists) – \(source.title)" }
+}
+
 struct PlaylistImport: Equatable {
     var name: String
     var total: Int
-    var processed = 0
-    var unmatched: [String] = []
+    var rows: [ImportRow] = []
+    var processed: Int { rows.count }
     var isDone: Bool { processed >= total }
-    var matched: Int { processed - unmatched.count }
+    var confident: Int { rows.filter { $0.status == .confident }.count }
+    var uncertain: Int { rows.filter { $0.status == .uncertain }.count }
+    var missing: [ImportRow] { rows.filter { $0.status == .missing } }
+    var found: Int { confident + uncertain }
+    /// Spotify's embed page stops at 100 tracks.
+    var mayBeTruncated: Bool { total >= 100 }
 }
 
 enum SearchScope: String, CaseIterable {
@@ -143,8 +161,8 @@ final class HarvesterStore {
             playlistImport = state
             searchError = nil
             let client = client
-            var found: [Int: TidalTrack] = [:]
-            await withTaskGroup(of: (Int, TidalTrack?).self) { group in
+            var rows: [Int: ImportRow] = [:]
+            await withTaskGroup(of: (Int, MatchResult?).self) { group in
                 var next = 0
                 func addNext() {
                     guard next < playlist.tracks.count else { return }
@@ -153,26 +171,27 @@ final class HarvesterStore {
                     group.addTask {
                         let first = wanted.artists.split(separator: ",").first.map(String.init) ?? wanted.artists
                         let items = (try? await client.searchTracks("\(first) \(wanted.title)", limit: 10).items) ?? []
-                        return (index, TrackMatcher.best(for: wanted, in: items))
+                        return (index, TrackMatcher.rank(for: wanted, in: items))
                     }
                 }
                 for _ in 0..<4 { addNext() }
-                for await (index, track) in group {
+                for await (index, result) in group {
                     if Task.isCancelled { group.cancelAll(); break }
                     let wanted = playlist.tracks[index]
-                    state.processed += 1
-                    if let track { found[index] = track } else { state.unmatched.append("\(wanted.artists) – \(wanted.title)") }
+                    let status: ImportStatus = result.map { $0.confidence == .confident ? .confident : .uncertain } ?? .missing
+                    rows[index] = ImportRow(id: index, source: wanted, match: result?.track, status: status)
+                    state.rows = rows.keys.sorted().compactMap { rows[$0] }
                     playlistImport = state
-                    trackResults = found.keys.sorted().compactMap { found[$0] }
+                    trackResults = state.rows.compactMap(\.match)
                     addNext()
                 }
             }
-            selectedTrackIDs = Set(trackResults.map(\.id))
+            selectedTrackIDs = Set(state.rows.filter { $0.status == .confident }.compactMap { $0.match?.id })
         } catch is CancellationError {
             playlistImport = nil
         } catch SpotifyError.unreadable {
             playlistImport = nil
-            searchError = "Couldn't read that playlist. It must be public."
+            searchError = "Couldn't read that playlist. Private playlists can't be imported; make it public and try again."
         } catch {
             playlistImport = nil
             searchError = "Couldn't connect to Spotify."
@@ -187,6 +206,27 @@ final class HarvesterStore {
 
     func masterMatch(for track: TidalTrack) -> MasterLookup.Match? {
         masterLookup.match(isrc: track.isrc, artist: track.allArtistNames, title: track.displayTitle)
+    }
+
+    // MARK: Import review
+
+    func selectConfidentImports() {
+        guard let rows = playlistImport?.rows else { return }
+        selectedTrackIDs = Set(rows.filter { $0.status == .confident }.compactMap { $0.match?.id })
+    }
+
+    func deselectDownloadedImports() {
+        selectedTrackIDs = selectedTrackIDs.filter { id in
+            guard let track = trackResults.first(where: { $0.id == id }) else { return true }
+            if case .exact = masterMatch(for: track) { return false }
+            return true
+        }
+    }
+
+    /// Leaves the import and runs a normal search for a track Tidal didn't return.
+    func searchManually(_ row: ImportRow) {
+        playlistImport = nil
+        searchQuery = "\(row.source.artists.split(separator: ",").first.map(String.init) ?? row.source.artists) \(row.source.title)"
     }
 
     /// Fresh tracks start immediately; exact matches wait for an explicit decision (no silent re-downloads).

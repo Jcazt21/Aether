@@ -1,3 +1,5 @@
+import AppKit
+import Harvester
 import HiFiClient
 import SwiftUI
 
@@ -54,6 +56,10 @@ struct HarvesterSearchView: View {
             ToolbarSpacer(.fixed)
             ToolbarItem { DestinationMenu() }
             ToolbarItem(placement: .primaryAction) {
+            ToolbarItem {
+                Button { importFromClipboard() } label: { Label("Import Playlist", systemImage: "square.and.arrow.down.on.square") }
+                    .help("Import a Spotify playlist from the link on the clipboard")
+            }
                 Button {
                     store.enqueueSelection()
                 } label: {
@@ -67,6 +73,12 @@ struct HarvesterSearchView: View {
 
     /// ↓ in the search field hands focus to the results and highlights the first row, which starts its preview.
     private func moveFocusToTable() -> Bool {
+    /// Puts a copied Spotify playlist link into the search field, which starts the import.
+    private func importFromClipboard() {
+        let text = NSPasteboard.general.string(forType: .string) ?? ""
+        if SpotifyImport.playlistID(from: text) != nil { store.searchQuery = text } else { searchFocused = true }
+    }
+
         guard store.searchScope == .tracks, let first = store.trackResults.first else { return false }
         if store.selectedTrackIDs.isEmpty { store.selectedTrackIDs = [first.id] }
         focusTable = true
@@ -75,6 +87,15 @@ struct HarvesterSearchView: View {
 
     @ViewBuilder private var content: some View {
         @Bindable var store = store
+    /// Weak matches show the playlist's own title so the user can compare before downloading.
+    private var importNotes: [Int: String] {
+        var notes: [Int: String] = [:]
+        for row in store.playlistImport?.rows ?? [] where row.status == .uncertain {
+            if let id = row.match?.id { notes[id] = "Playlist: \(row.sourceLabel)" }
+        }
+        return notes
+    }
+
         if let error = store.searchError {
             ContentUnavailableView("Search Failed", systemImage: "bolt.horizontal.circle",
                                    description: Text(error))
@@ -84,7 +105,7 @@ struct HarvesterSearchView: View {
         } else {
             switch store.searchScope {
             case .tracks:
-                TrackTable(tracks: store.trackResults, selection: $store.selectedTrackIDs, focusRequest: $focusTable)
+                TrackTable(tracks: store.trackResults, selection: $store.selectedTrackIDs, notes: importNotes, focusRequest: $focusTable)
                     .safeAreaInset(edge: .top, spacing: 0) {
                         if let playlist = store.playlistImport { PlaylistBanner(playlist: playlist) }
                     }
@@ -102,25 +123,53 @@ struct HarvesterSearchView: View {
 private struct PlaylistBanner: View {
     let playlist: PlaylistImport
 
+    @Environment(HarvesterStore.self) private var store
+    @State private var showMissing = false
+
+    private var summary: String {
+        guard playlist.isDone else { return "Searching Tidal… \(playlist.processed) of \(playlist.total)" }
+        var parts = ["\(playlist.found) of \(playlist.total) found"]
+        if playlist.uncertain > 0 { parts.append("\(playlist.uncertain) uncertain") }
+        if !playlist.missing.isEmpty { parts.append("\(playlist.missing.count) not found") }
+        return parts.joined(separator: " · ")
+    }
     var body: some View {
-        HStack(spacing: Tokens.Space.m) {
-            Image(systemName: "music.note.list").foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(playlist.name).lineLimit(1)
-                Text(playlist.isDone
-                     ? "\(playlist.matched) of \(playlist.total) found on Tidal"
-                     : "Searching Tidal… \(playlist.processed) of \(playlist.total)")
-                    .font(.callout).foregroundStyle(.secondary)
+        VStack(spacing: 0) {
+            HStack(spacing: Tokens.Space.m) {
+                Image(systemName: "music.note.list").foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(playlist.name).lineLimit(1)
+                    Text(summary).font(.callout).foregroundStyle(.secondary)
+                    if playlist.mayBeTruncated {
+                        Text("Spotify shows the first 100 tracks").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if !playlist.missing.isEmpty {
+                    Button(showMissing ? "Hide Not Found" : "Show Not Found") { showMissing.toggle() }
+                }
+                Button("Select Confident") { store.selectConfidentImports() }
+                    .disabled(playlist.confident == 0)
+                Button("Deselect Downloaded") { store.deselectDownloadedImports() }
+                Button("Download \(store.selectedTrackIDs.count)") { store.enqueueSelection() }
+                    .disabled(store.selectedTrackIDs.isEmpty)
             }
-            Spacer()
-            if !playlist.unmatched.isEmpty {
-                Text("\(playlist.unmatched.count) not found")
-                    .font(.callout).foregroundStyle(.secondary)
-                    .help(playlist.unmatched.joined(separator: "\n"))
+            .padding(.horizontal, Tokens.Space.m)
+            .padding(.vertical, Tokens.Space.s)
+            if showMissing {
+                Divider()
+                ForEach(playlist.missing) { row in
+                    HStack {
+                        Text(row.sourceLabel).foregroundStyle(.secondary).lineLimit(1)
+                        Spacer()
+                        Button("Search Manually") { store.searchManually(row) }
+                    }
+                    .padding(.horizontal, Tokens.Space.m)
+                    .padding(.vertical, 2)
+                }
+                .padding(.bottom, Tokens.Space.xs)
             }
         }
-        .padding(.horizontal, Tokens.Space.m)
-        .padding(.vertical, Tokens.Space.s)
         .background(.bar)
     }
 }
