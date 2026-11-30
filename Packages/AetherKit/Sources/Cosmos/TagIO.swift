@@ -9,7 +9,7 @@ public enum TagIO {
 
     public static func isWritable(_ url: URL) -> Bool {
         switch url.pathExtension.lowercased() {
-        case "flac", "mp3", "aiff", "aif": true
+        case "flac", "mp3", "aiff", "aif", "m4a": true
         case "wav": wavTagsEnabled
         default: false
         }
@@ -20,6 +20,7 @@ public enum TagIO {
         case "flac": try FlacTags.read(url).tags
         case "mp3": try ID3FileIO.read(url)
         case "wav", "aiff", "aif": try ChunkID3IO.read(url)
+        case "m4a": (try? MP4Tags.read(url)) ?? readInfoDictionary(url)
         default: readInfoDictionary(url)
         }
     }
@@ -29,6 +30,7 @@ public enum TagIO {
         switch url.pathExtension.lowercased() {
         case "flac": try FlacTags.write(tags, to: url)
         case "mp3": try ID3FileIO.write(tags, to: url)
+        case "m4a": try MP4Tags.write(tags, to: url)
         default: try ChunkID3IO.write(tags, to: url)
         }
     }
@@ -42,7 +44,7 @@ public enum TagIO {
         return vorbis.first("AETHER_VERIFIED")
     }
 
-    /// Read-only fallback (m4a): AudioToolbox info dictionary.
+    /// Fallback for formats without a dedicated reader (and m4a files whose atoms cannot be parsed): AudioToolbox info dictionary.
     private static func readInfoDictionary(_ url: URL) -> TrackTags {
         var fileID: AudioFileID?
         guard AudioFileOpenURL(url as CFURL, .readPermission, 0, &fileID) == noErr, let file = fileID else { return TrackTags() }

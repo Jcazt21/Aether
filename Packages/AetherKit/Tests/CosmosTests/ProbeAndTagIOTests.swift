@@ -43,7 +43,19 @@ import TestSupport
         try TagIO.write(TrackTags(title: "Feel (Extended)", artist: "Franky Rizardo"), to: url)
         #expect(try TagIO.read(url).title == "Feel (Extended)")
         #expect(TagIO.isWritable(url))
-        #expect(!TagIO.isWritable(URL(filePath: "/x.m4a")))
+    }
+
+    @Test func tagIOReadsAndWritesAlacInM4A() throws {
+        let (url, _) = try AudioFixture.makeALAC(seconds: 1)
+        #expect(TagIO.isWritable(url))
+        try TagIO.write(TrackTags(title: "Feel", artist: "Franky Rizardo", album: "Singles",
+                                  artwork: .init(data: Data([0xFF, 0xD8, 0xFF, 0xD9]), mimeType: "image/jpeg")), to: url)
+        let tags = try TagIO.read(url)
+        #expect(tags.title == "Feel")
+        #expect(tags.artist == "Franky Rizardo")
+        #expect(tags.album == "Singles")
+        #expect(tags.artwork?.mimeType == "image/jpeg")
+        #expect(try AudioProbe.probe(url).codec == .alac)
     }
 
     @Test func itemReaderBuildsSummaryWithoutArtwork() throws {
