@@ -45,6 +45,10 @@ struct AetherCommands: Commands {
             Button("Verify Integrity") { Task { _ = await model.cosmos.verify(model.cosmos.selectedItems) } }
                 .keyboardShortcut("v", modifiers: [.command, .option])
                 .disabled(model.cosmos.selection.isEmpty)
+            Button("Convert to ALAC…") {
+                model.cosmos.convertTarget = ConvertTarget(ids: model.cosmos.selectedItems.map(\.id))
+            }
+            .disabled(!model.cosmos.selectedItems.contains { $0.format.codec == .flac })
             Divider()
             Button("Rescan Master") { Task { await model.cosmos.rescan() } }
         }

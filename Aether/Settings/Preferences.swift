@@ -15,6 +15,7 @@ final class Preferences {
         static let xmlEnabled = "rekordboxXMLEnabled"
         static let xmlURL = "rekordboxXMLURL"
         static let filenameTemplate = "filenameTemplate"
+        static let alacFolder = "alacFolder"
     }
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -35,9 +36,17 @@ final class Preferences {
     var rekordboxXMLEnabled: Bool { didSet { defaults.set(rekordboxXMLEnabled, forKey: Key.xmlEnabled) } }
     var rekordboxXMLURL: URL { didSet { defaults.set(rekordboxXMLURL.path, forKey: Key.xmlURL) } }
 
+    /// Where converted ALAC files go. `nil` means the default, `AMs` inside the Master folder.
+    var alacFolderOverride: URL? {
+        didSet {
+            if let path = alacFolderOverride?.path { defaults.set(path, forKey: Key.alacFolder) } else { defaults.removeObject(forKey: Key.alacFolder) }
+        }
+    }
+
     var filenameTemplate: String { didSet { defaults.set(filenameTemplate, forKey: Key.filenameTemplate) } }
 
     var inboxFolder: URL { masterFolder.appending(path: inboxFolderName) }
+    var alacFolder: URL { alacFolderOverride ?? masterFolder.appending(path: "AMs") }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -51,6 +60,7 @@ final class Preferences {
         bitPerfect = defaults.object(forKey: Key.bitPerfect) as? Bool ?? true
         rekordboxXMLEnabled = defaults.object(forKey: Key.xmlEnabled) as? Bool ?? true
         filenameTemplate = defaults.string(forKey: Key.filenameTemplate) ?? FileNaming.defaultTemplate
+        alacFolderOverride = defaults.string(forKey: Key.alacFolder).map { URL(filePath: $0) }
         rekordboxXMLURL = defaults.string(forKey: Key.xmlURL).map { URL(filePath: $0) }
             ?? home.appending(path: "Music/Aether/rekordbox.xml")
     }

@@ -57,6 +57,8 @@ struct CosmosBrowserView: View {
                 .disabled(!items.contains { $0.format.codec == .flac })
             Divider()
             Button("Move to Trash", role: .destructive) { Task { await store.trash(items, undoManager: undoManager) } }
+            Button("Convert to ALAC…") { store.convertTarget = ConvertTarget(ids: items.map(\.id)) }
+                .disabled(!items.contains { $0.format.codec == .flac })
         } primaryAction: { ids in
             let urls = store.visible.map(store.url(for:))
             guard let first = store.visible.firstIndex(where: { ids.contains($0.id) }) else { return }
@@ -68,6 +70,7 @@ struct CosmosBrowserView: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if store.scope != .cosmosInbox {
+        .sheet(item: $store.convertTarget) { ConvertSheet(ids: $0.ids) }
                 Label("Moving files already imported into rekordbox breaks their paths. Sort before importing.",
                       systemImage: "info.circle")
                     .font(.callout).foregroundStyle(.secondary)

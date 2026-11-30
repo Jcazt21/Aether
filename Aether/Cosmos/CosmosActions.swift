@@ -1,4 +1,5 @@
 import AppKit
+import Convert
 import Cosmos
 import FlacKit
 import Foundation
@@ -58,6 +59,24 @@ extension CosmosStore {
         }
         await rescan()
         return reports
+    }
+
+    /// Converts FLACs to ALAC into the ALAC folder; the originals stay put. Undo sends the new files to the Trash.
+    func convert(_ jobs: [ConversionJob], undoManager: UndoManager?,
+                 progress: @escaping @Sendable (_ index: Int, _ fraction: Double) -> Void) async -> ConversionBatch.Result {
+        let result = await ConversionBatch.run(jobs, with: AlacConverter(), progress: progress)
+        let created = result.converted.map(\.destination)
+        if !created.isEmpty {
+            undoManager?.registerUndo(withTarget: self) { store in Task { @MainActor in await store.trashConverted(created) } }
+            undoManager?.setActionName(created.count == 1 ? "Convert to ALAC" : "Convert \(created.count) Tracks to ALAC")
+        }
+        await rescan()
+        return result
+    }
+
+    private func trashConverted(_ urls: [URL]) async {
+        for url in urls { try? FileManager.default.trashItem(at: url, resultingItemURL: nil) }
+        await rescan()
     }
 
     private func record(_ moves: [FileMove], reason: String, actionName: String, undoManager: UndoManager?) async {
