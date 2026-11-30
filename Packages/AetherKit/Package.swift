@@ -10,7 +10,7 @@ let package = Package(
     name: "AetherKit",
     platforms: [.macOS("27.0")],
     products: [
-        .library(name: "AetherKit", targets: ["ByteKit", "TagKit", "FlacKit", "HiFiClient", "Harvester", "Cosmos", "AetherCore"]),
+        .library(name: "AetherKit", targets: ["ByteKit", "TagKit", "FlacKit", "HiFiClient", "Harvester", "Cosmos", "Convert", "AetherCore"]),
     ],
     targets: [
         .target(name: "ByteKit", swiftSettings: settings),
@@ -26,6 +26,8 @@ let package = Package(
         .testTarget(name: "HarvesterTests", dependencies: ["Harvester", "TestSupport"], swiftSettings: settings),
         .target(name: "Cosmos", dependencies: ["TagKit", "FlacKit"], swiftSettings: settings),
         .testTarget(name: "CosmosTests", dependencies: ["Cosmos", "TestSupport"], swiftSettings: settings),
+        .target(name: "Convert", dependencies: ["TagKit", "Cosmos"], swiftSettings: settings),
+        .testTarget(name: "ConvertTests", dependencies: ["Convert", "Cosmos", "TagKit", "TestSupport"], swiftSettings: settings),
         .target(name: "AetherCore", dependencies: ["ByteKit", "FlacKit", "HiFiClient", "TagKit"], swiftSettings: settings),
         .testTarget(name: "AetherCoreTests", dependencies: ["AetherCore", "TestSupport"], swiftSettings: settings),
     ]
