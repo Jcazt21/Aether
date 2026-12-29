@@ -131,7 +131,7 @@ private struct CoreSettings: View {
         Form {
             Section {
                 Toggle("Bit-perfect: match the DAC sample rate to each track", isOn: $preferences.bitPerfect)
-                Text("Aether restores the original sample rate on quit. Volume is controlled by the system or the DAC.")
+                Text("Æther restores the original sample rate on quit. Volume is controlled by the system or the DAC.")
                     .font(.callout).foregroundStyle(.secondary)
             } header: { SectionLabel("Output") }
         }

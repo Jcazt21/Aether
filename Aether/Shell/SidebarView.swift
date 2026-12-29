@@ -44,21 +44,12 @@ struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Text("Pre-alpha v1")
+            Text("Pre-alpha v1.2")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Tokens.Space.m)
                 .padding(.vertical, Tokens.Space.s)
-        }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            Image("AetherLockup")
-                .resizable()
-                .scaledToFit()
-                .frame(height: 28)
-                .padding(.horizontal, Tokens.Space.m)
-                .padding(.bottom, Tokens.Space.s)
-                .accessibilityLabel("Aether")
         }
     }
 
