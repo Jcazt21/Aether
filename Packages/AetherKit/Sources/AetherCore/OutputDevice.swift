@@ -3,8 +3,18 @@ import Foundation
 
 public enum OutputDeviceError: Error, Equatable, Sendable { case coreAudio(Int32) }
 
+/// What the player needs from an output device. `OutputDevice` is the real one; tests supply their own.
+public protocol SampleRateDevice: Sendable {
+    var id: AudioObjectID { get }
+    var name: String { get }
+    var nominalSampleRate: Double { get }
+    var info: OutputInfo { get }
+    func bestRate(for source: Double) -> Double
+    func setNominalSampleRate(_ rate: Double) throws
+}
+
 /// Thin CoreAudio HAL wrapper for the system default output device.
-public struct OutputDevice: Sendable, Equatable {
+public struct OutputDevice: SampleRateDevice, Equatable {
     public let id: AudioObjectID
 
     private static func address(_ selector: AudioObjectPropertySelector,

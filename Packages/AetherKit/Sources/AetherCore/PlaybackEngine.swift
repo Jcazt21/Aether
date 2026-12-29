@@ -1,4 +1,5 @@
 @preconcurrency import AVFAudio
+import CoreAudio
 import FlacKit
 public import Foundation
 public import HiFiClient
@@ -36,7 +37,9 @@ public final class PlaybackEngine {
     private var startFrame: AVAudioFramePosition = 0
     private var generation = 0
     private var isScheduled = false
-    private var originalDeviceRate: Double?
+    private let outputDevice: @MainActor () -> (any SampleRateDevice)?
+    /// Every device whose rate we changed, with the rate it had before.
+    private var originalRates: [AudioObjectID: (device: any SampleRateDevice, rate: Double)] = [:]
     private var isMetering = false
     private var configObserver: (any NSObjectProtocol)?
     private var streamTask: Task<Void, Never>?
@@ -48,7 +51,8 @@ public final class PlaybackEngine {
         let fetch: @Sendable (URL) async throws -> [UInt8]
     }
 
-    public init() {
+    public init(outputDevice: @escaping @MainActor () -> (any SampleRateDevice)? = { OutputDevice.defaultOutput() }) {
+        self.outputDevice = outputDevice
         engine.attach(player)
         configObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
@@ -56,9 +60,9 @@ public final class PlaybackEngine {
         }
     }
 
-    public var deviceSampleRate: Double { OutputDevice.defaultOutput()?.nominalSampleRate ?? 0 }
-    public var deviceName: String { OutputDevice.defaultOutput()?.name ?? "" }
-    public var outputInfo: OutputInfo { OutputDevice.defaultOutput()?.info ?? .unknown }
+    public var deviceSampleRate: Double { outputDevice()?.nominalSampleRate ?? 0 }
+    public var deviceName: String { outputDevice()?.name ?? "" }
+    public var outputInfo: OutputInfo { outputDevice()?.info ?? .unknown }
     /// Engine-side unity gain: mixer and player volumes untouched.
     public var isUnityGain: Bool { engine.mainMixerNode.outputVolume == 1 && player.volume == 1 }
 
@@ -79,10 +83,10 @@ public final class PlaybackEngine {
         track = loaded
 
         engine.stop()
-        if bitPerfect, let device = OutputDevice.defaultOutput() {
+        if bitPerfect, let device = outputDevice() {
             let target = device.bestRate(for: format.sampleRate)
             if device.nominalSampleRate != target {
-                if originalDeviceRate == nil { originalDeviceRate = device.nominalSampleRate }
+                if originalRates[device.id] == nil { originalRates[device.id] = (device, device.nominalSampleRate) }
                 do { try device.setNominalSampleRate(target) } catch { Self.log.error("rate switch failed: \(String(describing: error))") }
             }
         }
@@ -239,9 +243,10 @@ public final class PlaybackEngine {
     }
 
     public func restoreDeviceRate() {
-        guard let original = originalDeviceRate, let device = OutputDevice.defaultOutput() else { return }
-        try? device.setNominalSampleRate(original)
-        originalDeviceRate = nil
+        for (device, rate) in originalRates.values {
+            do { try device.setNominalSampleRate(rate) } catch { Self.log.error("rate restore failed: \(String(describing: error))") }
+        }
+        originalRates = [:]
     }
 
     /// Every (re)schedule bumps `generation`; completions from older generations (seek/stop) are ignored.
