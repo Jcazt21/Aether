@@ -12,6 +12,7 @@ struct TrackTable: View {
     /// Set to true by a parent (e.g. ↓ in the search field) to move keyboard focus into the list.
     var focusRequest: Binding<Bool> = .constant(false)
     @Environment(HarvesterStore.self) private var store
+    @Environment(AppModel.self) private var model
     @Environment(PlayerModel.self) private var player
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var tableFocused: Bool
@@ -58,6 +59,11 @@ struct TrackTable: View {
                     Button("More by \(track.primaryArtistName)") { store.searchArtist(of: track) }
                     if let album = track.album {
                         Button("Go to Album") { Task { await store.openAlbum(id: album.id) } }
+                    }
+                    switch store.masterMatch(for: track) {
+                    case .exact(let item): Button("Show in Master") { model.showInMaster(item) }
+                    case .similar(let item): Button("Show Similar Version in Master") { model.showInMaster(item) }
+                    case nil: EmptyView()
                     }
                 }
                 Divider()

@@ -1,3 +1,4 @@
+import Cosmos
 import Foundation
 import Observation
 
@@ -28,5 +29,10 @@ final class AppModel {
             if self?.route == .harvesterSearch { harvester.masterLookup = lookup } else { harvester.deferredLookup = lookup }
         }
         cosmos.onRelocated = { [harvester] moves in Task { await harvester.relocate(moves) } }
+    }
+
+    func showInMaster(_ item: LibraryItem) {
+        cosmos.reveal(item)
+        route = .cosmosAll
     }
 }

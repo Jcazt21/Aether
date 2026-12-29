@@ -11,6 +11,20 @@ struct CosmosBrowserView: View {
 
     var body: some View {
         @Bindable var store = store
+        ScrollViewReader { proxy in
+            table
+                .task(id: store.revealRequest) {
+                    guard let id = store.revealRequest else { return }
+                    // A just-opened table has no rows to scroll to until it has laid out.
+                    guard (try? await Task.sleep(for: .milliseconds(150))) != nil else { return }
+                    proxy.scrollTo(id, anchor: .center)
+                    store.revealRequest = nil
+                }
+        }
+    }
+
+    @ViewBuilder private var table: some View {
+        @Bindable var store = store
         Table(of: Cosmos.LibraryItem.self, selection: $store.selection, sortOrder: $store.sortOrder) {
             TableColumn("Artist", value: \.displayArtist) { Text($0.displayArtist).lineLimit(1) }
                 .width(min: 120, ideal: 180)

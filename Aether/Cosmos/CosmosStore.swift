@@ -35,6 +35,8 @@ final class CosmosStore {
     var convertTarget: ConvertTarget?
     var verifying: Set<String> = []
     var notice: Notice?
+    /// The row the browser should scroll to next.
+    var revealRequest: String?
 
     @ObservationIgnored var onLookupChanged: ((MasterLookup) -> Void)?
     @ObservationIgnored var onRelocated: (([FileMove]) -> Void)?
@@ -61,6 +63,14 @@ final class CosmosStore {
     var selectedItems: [LibraryItem] { visible.filter { selection.contains($0.id) } }
 
     func url(for item: LibraryItem) -> URL { item.url(in: root) }
+
+    /// Shows one file in Master, dropping whatever filter would hide it.
+    func reveal(_ item: LibraryItem) {
+        scope = .cosmosAll
+        searchText = ""
+        selection = [item.id]
+        revealRequest = item.id
+    }
 
     // MARK: Tags
 
