@@ -58,6 +58,9 @@ public final class PlaybackEngine {
 
     public var deviceSampleRate: Double { OutputDevice.defaultOutput()?.nominalSampleRate ?? 0 }
     public var deviceName: String { OutputDevice.defaultOutput()?.name ?? "" }
+    public var outputInfo: OutputInfo { OutputDevice.defaultOutput()?.info ?? .unknown }
+    /// Engine-side unity gain: mixer and player volumes untouched.
+    public var isUnityGain: Bool { engine.mainMixerNode.outputVolume == 1 && player.volume == 1 }
 
     public var isBitPerfect: Bool {
         guard let track else { return false }

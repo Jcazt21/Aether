@@ -64,3 +64,66 @@ public struct OutputDevice: Sendable, Equatable {
         return rates.max()!
     }
 }
+
+// MARK: Output details (transport, physical format, buffer/latency, system volume)
+
+extension OutputDevice {
+    private func value<T: BitwiseCopyable>(_ selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeOutput,
+                          element: AudioObjectPropertyElement = kAudioObjectPropertyElementMain, on object: AudioObjectID? = nil,
+                          as type: T.Type, default zero: T) -> T? {
+        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: element)
+        let target = object ?? id
+        guard AudioObjectHasProperty(target, &address) else { return nil }
+        var result = zero
+        var size = UInt32(MemoryLayout<T>.size)
+        return AudioObjectGetPropertyData(target, &address, 0, nil, &size, &result) == noErr ? result : nil
+    }
+
+    private var firstOutputStream: AudioObjectID? {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: kAudioObjectPropertyScopeOutput,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        var size = UInt32(0)
+        guard AudioObjectGetPropertyDataSize(id, &address, 0, nil, &size) == noErr, size >= UInt32(MemoryLayout<AudioObjectID>.size) else { return nil }
+        var streams = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(id, &address, 0, nil, &size, &streams) == noErr else { return nil }
+        return streams.first
+    }
+
+    public var transportType: TransportType {
+        value(kAudioDevicePropertyTransportType, scope: kAudioObjectPropertyScopeGlobal, as: UInt32.self, default: 0).map(TransportType.init(code:)) ?? .other
+    }
+
+    /// Current system volume. nil when the device offers no software volume control.
+    public var volume: DeviceVolume? {
+        let muted = (value(kAudioDevicePropertyMute, as: UInt32.self, default: 0) ?? 0) != 0
+        // 'vmvc': the virtual main volume, which also covers devices that only expose per-channel controls.
+        let virtualMain: AudioObjectPropertySelector = 0x766D_7663
+        if let scalar = value(virtualMain, as: Float32.self, default: 0) ?? value(kAudioDevicePropertyVolumeScalar, as: Float32.self, default: 0) {
+            let dB = value(kAudioDevicePropertyVolumeDecibels, as: Float32.self, default: 0).map(Double.init)
+            return DeviceVolume(scalar: Double(scalar), decibels: dB, isMuted: muted)
+        }
+        let channels = (1...2).compactMap { value(kAudioDevicePropertyVolumeScalar, element: AudioObjectPropertyElement($0), as: Float32.self, default: 0) }
+        guard !channels.isEmpty else { return nil }
+        return DeviceVolume(scalar: Double(channels.reduce(0, +)) / Double(channels.count), decibels: nil, isMuted: muted)
+    }
+
+    public var info: OutputInfo {
+        var info = OutputInfo(transport: transportType, volume: volume)
+        let buffer = value(kAudioDevicePropertyBufferFrameSize, as: UInt32.self, default: 0)
+        info.bufferFrames = buffer.map(Int.init)
+        if let stream = firstOutputStream,
+           let format = value(kAudioStreamPropertyPhysicalFormat, scope: kAudioObjectPropertyScopeGlobal, on: stream,
+                              as: AudioStreamBasicDescription.self, default: AudioStreamBasicDescription()) {
+            info.bitDepth = format.mBitsPerChannel > 0 ? Int(format.mBitsPerChannel) : nil
+            info.channels = format.mChannelsPerFrame > 0 ? Int(format.mChannelsPerFrame) : nil
+        }
+        let rate = nominalSampleRate
+        if rate > 0, let buffer {
+            let device = value(kAudioDevicePropertyLatency, as: UInt32.self, default: 0) ?? 0
+            let safety = value(kAudioDevicePropertySafetyOffset, as: UInt32.self, default: 0) ?? 0
+            let stream = firstOutputStream.flatMap { value(kAudioStreamPropertyLatency, scope: kAudioObjectPropertyScopeGlobal, on: $0, as: UInt32.self, default: 0) } ?? 0
+            info.latencyMs = Double(device + safety + stream + buffer) / rate * 1000
+        }
+        return info
+    }
+}

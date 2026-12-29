@@ -23,6 +23,8 @@ struct SignalPath: Equatable {
     let deviceRate: Double
     let deviceName: String
     let isBitPerfect: Bool
+    var output = OutputInfo.unknown
+    var verdict: OutputVerdict?
 
     private static func khz(_ rate: Double) -> String {
         let k = rate / 1000
@@ -92,6 +94,7 @@ final class PlayerModel {
     func preview(_ track: TidalTrack, client: HiFiClient, startFraction: Double = PreviewStart.defaultFraction) {
         if previewingTrackID == track.id, current != nil { toggle(); return }
         previewTask?.cancel()
+        engine.meter.reset()
         previewingTrackID = track.id
         isPreparingPreview = true
         previewFailure = nil
@@ -195,6 +198,7 @@ final class PlayerModel {
         loadTask?.cancel()
         previewTask?.cancel()
         previewingTrackID = nil
+        engine.meter.reset()
         isPreparingPreview = false
         engine.bitPerfect = preferences.bitPerfect
         let probe = try? AudioProbe.probe(url)
@@ -234,9 +238,15 @@ final class PlayerModel {
         nowPlaying.update()
     }
 
-    private func refreshSignal() {
-        guard let track = engine.track else { signal = nil; return }
-        signal = SignalPath(sourceRate: track.sampleRate, bitDepth: track.bitDepth, deviceRate: engine.deviceSampleRate,
-                            deviceName: engine.deviceName, isBitPerfect: engine.isBitPerfect)
+    /// Re-reads the output device (system volume, link type) so the panel follows changes made outside the app.
+    func refreshSignal() {
+        guard let track = engine.track else { if signal != nil { signal = nil }; return }
+        let output = engine.outputInfo
+        let rate = engine.deviceSampleRate
+        let verdict = OutputVerdict.evaluate(rateMatches: track.sampleRate == rate, unityGain: engine.isUnityGain,
+                                             volume: output.volume, transport: output.transport)
+        let updated = SignalPath(sourceRate: track.sampleRate, bitDepth: track.bitDepth, deviceRate: rate,
+                                 deviceName: engine.deviceName, isBitPerfect: verdict == .bitPerfect, output: output, verdict: verdict)
+        if updated != signal { signal = updated }
     }
 }
