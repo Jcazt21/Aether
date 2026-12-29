@@ -8,6 +8,24 @@ public enum HiFiError: Error, Equatable, Sendable {
 
 private struct Envelope<T: Decodable>: Decodable { let data: T }
 private struct AlbumsHits: Decodable { let albums: Page<TidalAlbum> }
+private struct PlaylistsHits: Decodable { let playlists: Page<TidalPlaylist> }
+private struct PlaylistDTO: Decodable {
+    let items: [AlbumItem]
+    let rawCount: Int
+
+    private enum Keys: String, CodingKey { case items }
+    private struct Lenient: Decodable {
+        let value: AlbumItem?
+        init(from decoder: any Decoder) throws { value = try? AlbumItem(from: decoder) }
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: Keys.self)
+        let raw = try container.decodeIfPresent([Lenient].self, forKey: .items) ?? []
+        rawCount = raw.count
+        items = raw.compactMap(\.value)
+    }
+}
 private struct AlbumItem: Decodable { let item: TidalTrack?; let type: String }
 
 private struct AlbumDetailDTO: Decodable {
@@ -52,6 +70,23 @@ public struct HiFiClient: Sendable {
 
     public func searchAlbums(_ query: String, limit: Int = 25) async throws -> Page<TidalAlbum> {
         try await get("search/", ["al": query, "limit": "\(limit)"], as: Envelope<AlbumsHits>.self).data.albums
+    }
+
+    public func searchPlaylists(_ query: String, limit: Int = 50) async throws -> [TidalPlaylist] {
+        try await get("search/", ["p": query, "limit": "\(limit)"], as: Envelope<PlaylistsHits>.self).data.playlists.items
+    }
+
+    /// Tidal caps playlist pages at 100 items; larger limits answer 400.
+    public func playlistTracks(uuid: String, limit: Int = 500) async throws -> [TidalTrack] {
+        var tracks: [TidalTrack] = []
+        var offset = 0
+        while tracks.count < limit {
+            let page = try await get("playlist/", ["id": uuid, "limit": "100", "offset": "\(offset)"], as: PlaylistDTO.self)
+            tracks += page.items.filter { $0.type == "track" }.compactMap(\.item)
+            guard page.rawCount == 100 else { break }
+            offset += 100
+        }
+        return tracks
     }
 
     public func album(id: Int) async throws -> (album: TidalAlbum, tracks: [TidalTrack]) {

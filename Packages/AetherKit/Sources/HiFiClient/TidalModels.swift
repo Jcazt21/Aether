@@ -73,6 +73,20 @@ public struct TidalAlbum: Codable, Sendable, Hashable, Identifiable {
     public var year: String? { releaseDate.map { String($0.prefix(4)) } }
 }
 
+public struct TidalPlaylist: Codable, Sendable, Hashable, Identifiable {
+    public let uuid: String
+    public let title: String
+    public let description: String?
+    public let numberOfTracks: Int?
+    public let squareImage: String?
+    public let image: String?
+    public let type: String?
+
+    public var id: String { uuid }
+    public var isEditorial: Bool { type == "EDITORIAL" }
+    public var cover: String? { squareImage ?? image }
+}
+
 public struct Page<Item: Codable & Sendable>: Codable, Sendable {
     public let limit: Int
     public let offset: Int

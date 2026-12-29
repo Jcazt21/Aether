@@ -13,6 +13,8 @@ struct HarvesterSearchView: View {
         NavigationStack {
             content
                 .navigationDestination(for: TidalAlbum.self) { AlbumTracksView(album: $0) }
+                .navigationDestination(for: GenreRoute.self) { GenrePlaylistsView(genre: $0.name) }
+                .navigationDestination(for: TidalPlaylist.self) { PlaylistTracksView(playlist: $0) }
         }
         .confirmationDialog(
             "\(store.pendingDuplicates?.count ?? 0) already in Master",
@@ -100,8 +102,7 @@ struct HarvesterSearchView: View {
             ContentUnavailableView("Search Failed", systemImage: "bolt.horizontal.circle",
                                    description: Text(error))
         } else if store.searchQuery.count < 2 {
-            ContentUnavailableView("Search Tidal", systemImage: "magnifyingglass",
-                                   description: Text("Type an artist, a track or an album, or paste a Spotify playlist link."))
+            BrowseCategoriesView()
         } else {
             switch store.searchScope {
             case .tracks:
