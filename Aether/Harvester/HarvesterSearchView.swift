@@ -5,6 +5,7 @@ import SwiftUI
 
 struct HarvesterSearchView: View {
     @Environment(HarvesterStore.self) private var store
+    @Environment(Preferences.self) private var preferences
     @FocusState private var searchFocused: Bool
     @State private var focusTable = false
     @State private var path = NavigationPath()
@@ -51,6 +52,12 @@ struct HarvesterSearchView: View {
                     TextField("Search Tidal", text: $store.searchQuery)
                         .textFieldStyle(.plain)
                         .focused($searchFocused)
+                        .textInputSuggestions {
+                            if store.searchQuery.isEmpty {
+                                ForEach(preferences.recentSearches, id: \.self) { Text($0).textInputCompletion($0) }
+                            }
+                        }
+                        .onSubmit { store.rememberSearch() }
                         .onExitCommand { store.searchQuery = "" }
                         .onKeyPress(.downArrow) { moveFocusToTable() ? .handled : .ignored }
                         .frame(width: 200)

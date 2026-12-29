@@ -31,6 +31,12 @@ final class HarvesterStore {
     private(set) var focusRequests = 0
 
     func requestSearchFocus() { focusRequests += 1 }
+
+    /// Called when the user acts on a search (Return, preview, download), not on every keystroke.
+    func rememberSearch() {
+        let updated = RecentSearches.adding(searchQuery, to: preferences.recentSearches)
+        if updated != preferences.recentSearches { preferences.recentSearches = updated }
+    }
     var destination: URL
     private(set) var destinationFolders: [URL] = []
     var masterLookup: MasterLookup = .empty
@@ -243,6 +249,7 @@ final class HarvesterStore {
 
     /// Fresh tracks start immediately; exact matches wait for an explicit decision (no silent re-downloads).
     func requestEnqueue(_ tracks: [TidalTrack]) {
+        rememberSearch()
         var fresh: [TidalTrack] = []
         var duplicates: [TidalTrack] = []
         for track in tracks {

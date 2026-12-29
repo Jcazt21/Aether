@@ -41,6 +41,7 @@ struct TrackTable: View {
                 guard case .play(let id) = PreviewPolicy.decide(selection: selection, tableFocused: tableFocused),
                       id != player.previewingTrackID, let track = tracks.first(where: { $0.id == id }),
                       (try? await Task.sleep(for: .milliseconds(150))) != nil else { return }
+                store.rememberSearch()
                 player.preview(track, client: store.currentClient)
             }
             .onChange(of: selection) { _, ids in prefetchNeighbours(of: ids) }
@@ -95,6 +96,7 @@ struct TrackTable: View {
     private func row(_ track: TidalTrack) -> some View {
         HStack(spacing: Tokens.Space.m) {
             Button {
+                store.rememberSearch()
                 player.preview(track, client: store.currentClient)
             } label: {
                 previewGlyph(for: track)

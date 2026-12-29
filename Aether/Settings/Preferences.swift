@@ -16,6 +16,7 @@ final class Preferences {
         static let xmlURL = "rekordboxXMLURL"
         static let filenameTemplate = "filenameTemplate"
         static let alacFolder = "alacFolder"
+        static let recentSearches = "recentSearches"
     }
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -45,6 +46,8 @@ final class Preferences {
 
     var filenameTemplate: String { didSet { defaults.set(filenameTemplate, forKey: Key.filenameTemplate) } }
 
+    var recentSearches: [String] { didSet { defaults.set(recentSearches, forKey: Key.recentSearches) } }
+
     var inboxFolder: URL { masterFolder.appending(path: inboxFolderName) }
     var alacFolder: URL { alacFolderOverride ?? masterFolder.appending(path: "AMs") }
 
@@ -61,6 +64,7 @@ final class Preferences {
         rekordboxXMLEnabled = defaults.object(forKey: Key.xmlEnabled) as? Bool ?? true
         filenameTemplate = defaults.string(forKey: Key.filenameTemplate) ?? FileNaming.defaultTemplate
         alacFolderOverride = defaults.string(forKey: Key.alacFolder).map { URL(filePath: $0) }
+        recentSearches = defaults.stringArray(forKey: Key.recentSearches) ?? []
         rekordboxXMLURL = defaults.string(forKey: Key.xmlURL).map { URL(filePath: $0) }
             ?? home.appending(path: "Music/Aether/rekordbox.xml")
     }
