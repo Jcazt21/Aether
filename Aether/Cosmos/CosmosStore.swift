@@ -30,6 +30,7 @@ final class CosmosStore {
     var selection: Set<String> = []
     var quickLookURL: URL?
     var renamePlan: [FileMove]?
+    var infoTarget: InfoTarget?
     var convertTarget: ConvertTarget?
     var verifying: Set<String> = []
 
@@ -44,9 +45,9 @@ final class CosmosStore {
     init(preferences: Preferences) { self.preferences = preferences }
 
     var root: URL { preferences.masterFolder }
-    var inboxCount: Int { items.count { $0.folder == preferences.inboxFolderName } }
     /// Where converted ALAC files are written.
     var convertFolder: URL { preferences.alacFolder }
+    var inboxCount: Int { items.count { $0.folder == preferences.inboxFolderName } }
     var untaggedCount: Int { items.count { $0.tags.isEffectivelyEmpty } }
     var duplicateCount: Int { duplicateIDs.count }
     var lossyCount: Int { items.count { !$0.format.isLossless } }

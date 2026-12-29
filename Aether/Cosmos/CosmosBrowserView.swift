@@ -50,6 +50,8 @@ struct CosmosBrowserView: View {
         }
         .contextMenu(forSelectionType: String.self) { ids in
             let items = store.visible.filter { ids.contains($0.id) }
+            Button("Get Info") { store.infoTarget = InfoTarget(ids: items.map(\.id)) }
+                .disabled(items.count != 1)
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(items.map(store.url(for:))) }
             MoveToMenu(items: items)
             Button("Rename from Tags…") { Task { store.renamePlan = await store.plannedRenames(for: items) } }
@@ -68,6 +70,7 @@ struct CosmosBrowserView: View {
         .sheet(item: Binding(get: { store.renamePlan.map(IdentifiedPlan.init) }, set: { store.renamePlan = $0?.moves })) {
             RenamePreviewSheet(plan: $0.moves)
         }
+        .sheet(item: $store.infoTarget) { GetInfoSheet(ids: $0.ids) }
         .sheet(item: $store.convertTarget) { ConvertSheet(ids: $0.ids) }
         .safeAreaInset(edge: .top, spacing: 0) {
             if store.scope != .cosmosInbox {
