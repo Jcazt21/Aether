@@ -55,10 +55,10 @@ struct CosmosBrowserView: View {
             Button("Rename from Tags…") { Task { store.renamePlan = await store.plannedRenames(for: items) } }
             Button("Verify Integrity") { Task { _ = await store.verify(items) } }
                 .disabled(!items.contains { $0.format.codec == .flac })
-            Divider()
-            Button("Move to Trash", role: .destructive) { Task { await store.trash(items, undoManager: undoManager) } }
             Button("Convert to ALAC…") { store.convertTarget = ConvertTarget(ids: items.map(\.id)) }
                 .disabled(!items.contains { $0.format.codec == .flac })
+            Divider()
+            Button("Move to Trash", role: .destructive) { Task { await store.trash(items, undoManager: undoManager) } }
         } primaryAction: { ids in
             let urls = store.visible.map(store.url(for:))
             guard let first = store.visible.firstIndex(where: { ids.contains($0.id) }) else { return }
@@ -68,9 +68,9 @@ struct CosmosBrowserView: View {
         .sheet(item: Binding(get: { store.renamePlan.map(IdentifiedPlan.init) }, set: { store.renamePlan = $0?.moves })) {
             RenamePreviewSheet(plan: $0.moves)
         }
+        .sheet(item: $store.convertTarget) { ConvertSheet(ids: $0.ids) }
         .safeAreaInset(edge: .top, spacing: 0) {
             if store.scope != .cosmosInbox {
-        .sheet(item: $store.convertTarget) { ConvertSheet(ids: $0.ids) }
                 Label("Moving files already imported into rekordbox breaks their paths. Sort before importing.",
                       systemImage: "info.circle")
                     .font(.callout).foregroundStyle(.secondary)

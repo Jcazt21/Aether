@@ -54,12 +54,12 @@ struct HarvesterSearchView: View {
                 .accessibilityElement(children: .contain)
             }
             ToolbarSpacer(.fixed)
-            ToolbarItem { DestinationMenu() }
-            ToolbarItem(placement: .primaryAction) {
             ToolbarItem {
                 Button { importFromClipboard() } label: { Label("Import Playlist", systemImage: "square.and.arrow.down.on.square") }
                     .help("Import a Spotify playlist from the link on the clipboard")
             }
+            ToolbarItem { DestinationMenu() }
+            ToolbarItem(placement: .primaryAction) {
                 Button {
                     store.enqueueSelection()
                 } label: {
@@ -71,22 +71,20 @@ struct HarvesterSearchView: View {
         }
     }
 
-    /// ↓ in the search field hands focus to the results and highlights the first row, which starts its preview.
-    private func moveFocusToTable() -> Bool {
     /// Puts a copied Spotify playlist link into the search field, which starts the import.
     private func importFromClipboard() {
         let text = NSPasteboard.general.string(forType: .string) ?? ""
         if SpotifyImport.playlistID(from: text) != nil { store.searchQuery = text } else { searchFocused = true }
     }
 
+    /// ↓ in the search field hands focus to the results and highlights the first row, which starts its preview.
+    private func moveFocusToTable() -> Bool {
         guard store.searchScope == .tracks, let first = store.trackResults.first else { return false }
         if store.selectedTrackIDs.isEmpty { store.selectedTrackIDs = [first.id] }
         focusTable = true
         return true
     }
 
-    @ViewBuilder private var content: some View {
-        @Bindable var store = store
     /// Weak matches show the playlist's own title so the user can compare before downloading.
     private var importNotes: [Int: String] {
         var notes: [Int: String] = [:]
@@ -96,6 +94,8 @@ struct HarvesterSearchView: View {
         return notes
     }
 
+    @ViewBuilder private var content: some View {
+        @Bindable var store = store
         if let error = store.searchError {
             ContentUnavailableView("Search Failed", systemImage: "bolt.horizontal.circle",
                                    description: Text(error))
@@ -122,7 +122,6 @@ struct HarvesterSearchView: View {
 
 private struct PlaylistBanner: View {
     let playlist: PlaylistImport
-
     @Environment(HarvesterStore.self) private var store
     @State private var showMissing = false
 
@@ -133,6 +132,7 @@ private struct PlaylistBanner: View {
         if !playlist.missing.isEmpty { parts.append("\(playlist.missing.count) not found") }
         return parts.joined(separator: " · ")
     }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: Tokens.Space.m) {
