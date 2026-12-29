@@ -27,6 +27,8 @@ struct HarvesterHistoryView: View {
             Button("Show in Finder") {
                 NSWorkspace.shared.activateFileViewerSelecting(entries.map(\.fileURL))
             }
+        } primaryAction: { ids in
+            player.play(urls: store.history.filter { ids.contains($0.id) }.map(\.fileURL), startAt: 0)
         }
         .navigationTitle("History")
         .overlay {
