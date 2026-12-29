@@ -10,21 +10,26 @@ public enum JSONFileIssue: Equatable, Sendable {
 }
 
 /// A JSON file the app owns. Never silently discards what it can't understand.
-struct JSONFile: Sendable {
+public struct JSONFile: Sendable {
     private static let log = Logger(subsystem: "com.jazar.Aether", category: "storage")
 
-    let url: URL
-    var iso8601Dates = false
+    public let url: URL
+    private let iso8601Dates: Bool
+
+    public init(url: URL, iso8601Dates: Bool = false) {
+        self.url = url
+        self.iso8601Dates = iso8601Dates
+    }
 
     /// Reads an array, skipping elements that don't decode.
-    func loadArray<Element: Decodable>(of _: Element.Type) -> (value: [Element], issue: JSONFileIssue?) {
+    public func loadArray<Element: Decodable>(of _: Element.Type) -> (value: [Element], issue: JSONFileIssue?) {
         let loaded = load([Lenient<Element>].self)
         guard let items = loaded.value else { return ([], loaded.issue) }
         let good = items.compactMap(\.value)
         return (good, good.count == items.count ? nil : preserve())
     }
 
-    func load<Value: Decodable>(_: Value.Type) -> (value: Value?, issue: JSONFileIssue?) {
+    public func load<Value: Decodable>(_: Value.Type) -> (value: Value?, issue: JSONFileIssue?) {
         let data: Data
         do {
             data = try Data(contentsOf: url)
@@ -44,7 +49,7 @@ struct JSONFile: Sendable {
         }
     }
 
-    func save(_ value: some Encodable) {
+    public func save(_ value: some Encodable) {
         let encoder = JSONEncoder()
         if iso8601Dates { encoder.dateEncodingStrategy = .iso8601 }
         do {

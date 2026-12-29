@@ -17,3 +17,27 @@ import Testing
         #expect(env.paths.queue.path.hasPrefix(env.root.path))
     }
 }
+
+@MainActor
+@Suite struct QueueRecoveryTests {
+    @Test func damagedQueueIsKeptAndReported() async throws {
+        let env = try TestEnvironment()
+        try Data("garbage".utf8).write(to: env.paths.queue)
+        let store = HarvesterStore(preferences: env.preferences, paths: env.paths)
+
+        await store.restoreSavedState()
+
+        #expect(store.notice != nil)
+        let saved = try FileManager.default.contentsOfDirectory(atPath: env.paths.support.path)
+        #expect(saved.contains { $0.hasPrefix("harvester-queue.damaged-") })
+    }
+
+    @Test func nothingSavedMeansNoWarning() async throws {
+        let env = try TestEnvironment()
+        let store = HarvesterStore(preferences: env.preferences, paths: env.paths)
+
+        await store.restoreSavedState()
+
+        #expect(store.notice == nil)
+    }
+}

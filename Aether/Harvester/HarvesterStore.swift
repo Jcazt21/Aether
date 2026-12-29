@@ -62,6 +62,9 @@ final class HarvesterStore {
         masterLookup = lookup
     }
     var pendingDuplicates: [TidalTrack]?
+    var notice: Notice?
+    @ObservationIgnored private var queueIssue: JSONFileIssue?
+    private var queueFile: JSONFile { JSONFile(url: paths.queue) }
 
     private(set) var activeCount = 0
     private(set) var failedCount = 0
@@ -113,14 +116,29 @@ final class HarvesterStore {
     // MARK: Lifecycle
 
     func start() async {
+        await restoreSavedState()
+        for await event in engine.events { await handle(event) }
+    }
+
+    func restoreSavedState() async {
         history = await historyStore.all()
+        if let issue = await historyStore.loadIssue { report(issue, what: "download history") }
         refreshDestinationFolders()
-        if let data = try? Data(contentsOf: paths.queue),
-           let pending = try? JSONDecoder().decode([HarvestRequest].self, from: data), !pending.isEmpty {
+        let (pending, issue) = queueFile.loadArray(of: HarvestRequest.self)
+        queueIssue = issue
+        if let issue { report(issue, what: "download queue") }
+        if !pending.isEmpty {
             register(pending)
             await engine.enqueue(pending)
         }
-        for await event in engine.events { await handle(event) }
+    }
+
+    private func report(_ issue: JSONFileIssue, what: String) {
+        let message = switch issue {
+        case .damaged(let copy): "Part of your \(what) couldn't be read. The original was kept as “\(copy.lastPathComponent)” in Aether's Application Support folder."
+        case .unreadable: "Your \(what) couldn't be read. It was left untouched and won't be updated."
+        }
+        notice = Notice(title: "Problem reading your \(what)", message: message)
     }
 
     func applyPreferences() {
@@ -348,7 +366,7 @@ final class HarvesterStore {
 
     private func persistQueueAndActivity() async {
         let pending = await engine.pendingRequests
-        try? JSONEncoder().encode(pending).write(to: paths.queue, options: .atomic)
+        if queueIssue != .unreadable { queueFile.save(pending) }
 
         let active = activeCount
         NSApp.dockTile.badgeLabel = active > 0 ? "\(active)" : nil
