@@ -51,6 +51,7 @@ struct HarvesterSearchView: View {
                     TextField("Search Tidal", text: $store.searchQuery)
                         .textFieldStyle(.plain)
                         .focused($searchFocused)
+                        .onExitCommand { store.searchQuery = "" }
                         .onKeyPress(.downArrow) { moveFocusToTable() ? .handled : .ignored }
                         .frame(width: 200)
                     if !store.searchQuery.isEmpty {
