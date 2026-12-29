@@ -138,14 +138,29 @@ final class HarvesterStore {
         defer { isSearching = false }
         do {
             switch searchScope {
-            case .tracks: trackResults = try await client.searchTracks(query).items
-            case .albums: albumResults = try await client.searchAlbums(query).items
+            case .tracks:
+                let items = try await withReconnect(onFailure: showReconnecting) {
+                    let items = try await client.searchTracks(query).items
+                    guard items.isEmpty, let loose = SearchQuery.simplified(query) else { return items }
+                    return try await client.searchTracks(loose).items
+                }
+                try Task.checkCancellation()
+                trackResults = SearchRanker.rank(items, for: query)
+            case .albums:
+                let items = try await withReconnect(onFailure: showReconnecting) { try await client.searchAlbums(query).items }
+                try Task.checkCancellation()
+                albumResults = items
             }
             searchError = nil
         } catch is CancellationError {
+        } catch let error as URLError where error.code == .cancelled {
         } catch {
             searchError = HarvestEngine.message(for: error)
         }
+    }
+
+    private func showReconnecting(_ error: any Error) {
+        searchError = "\(HarvestEngine.message(for: error)) · Reconnecting…"
     }
 
     /// Spotify playlist link → the same results list as a search: every track found on Tidal, in playlist order, pre-selected.
@@ -170,7 +185,10 @@ final class HarvesterStore {
                     next += 1
                     group.addTask {
                         let first = wanted.artists.split(separator: ",").first.map(String.init) ?? wanted.artists
-                        let items = (try? await client.searchTracks("\(first) \(wanted.title)", limit: 10).items) ?? []
+                        // Bounded: one track that always errors must not stall the whole import.
+                        let items = (try? await withReconnect(maxAttempts: 6) {
+                            try await client.searchTracks("\(first) \(wanted.title)", limit: 10).items
+                        }) ?? []
                         return (index, TrackMatcher.rank(for: wanted, in: items))
                     }
                 }
@@ -198,16 +216,6 @@ final class HarvesterStore {
         }
     }
 
-    func loadAlbum(_ album: TidalAlbum) async -> [TidalTrack] {
-        (try? await client.album(id: album.id).tracks) ?? []
-    }
-
-    // MARK: Queue
-
-    func masterMatch(for track: TidalTrack) -> MasterLookup.Match? {
-        masterLookup.match(isrc: track.isrc, artist: track.allArtistNames, title: track.displayTitle)
-    }
-
     // MARK: Import review
 
     func selectConfidentImports() {
@@ -227,6 +235,16 @@ final class HarvesterStore {
     func searchManually(_ row: ImportRow) {
         playlistImport = nil
         searchQuery = "\(row.source.artists.split(separator: ",").first.map(String.init) ?? row.source.artists) \(row.source.title)"
+    }
+
+    func loadAlbum(_ album: TidalAlbum) async -> [TidalTrack] {
+        (try? await withReconnect { try await client.album(id: album.id).tracks }) ?? []
+    }
+
+    // MARK: Queue
+
+    func masterMatch(for track: TidalTrack) -> MasterLookup.Match? {
+        masterLookup.match(isrc: track.isrc, artist: track.allArtistNames, title: track.displayTitle)
     }
 
     /// Fresh tracks start immediately; exact matches wait for an explicit decision (no silent re-downloads).
