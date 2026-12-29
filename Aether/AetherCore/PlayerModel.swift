@@ -15,6 +15,8 @@ struct NowPlaying: Equatable {
     let album: String?
     let formatLabel: String
     let artwork: CGImage?
+    /// nil when the codec is unknown, so nothing claims "lossless" without proof.
+    var isLossless: Bool? = nil
     static func == (a: NowPlaying, b: NowPlaying) -> Bool { a.url == b.url && a.title == b.title && a.artist == b.artist }
 }
 
@@ -27,7 +29,7 @@ struct SignalPath: Equatable {
     var output = OutputInfo.unknown
     var verdict: OutputVerdict?
 
-    private static func khz(_ rate: Double) -> String {
+    static func khz(_ rate: Double) -> String {
         let k = rate / 1000
         return k.rounded() == k ? String(Int(k)) : String(format: "%.1f", k)
     }
@@ -116,12 +118,13 @@ final class PlayerModel {
                     return try Self.segmentBytes(data, response)
                 }
                 current = NowPlaying(url: manifest.initializationURL, title: track.displayTitle, artist: track.allArtistNames,
-                                     album: track.album?.title, formatLabel: "TIDAL · \(info.bitDepth ?? 16)/44.1 · STREAM", artwork: nil)
+                                     album: track.album?.title, formatLabel: "TIDAL · \(info.bitDepth ?? 16)/44.1 · STREAM", artwork: nil,
+                                     isLossless: ["flac", "alac"].contains(manifest.codecs.lowercased()))
                 if let cover = track.album?.cover, let (data, _) = try? await session.data(from: client.coverURL(cover, size: 320)),
                    previewingTrackID == track.id, let now = current,
                    let art = await Self.decodeThumbnail(data) {
                     current = NowPlaying(url: now.url, title: now.title, artist: now.artist, album: now.album,
-                                         formatLabel: now.formatLabel, artwork: art)
+                                         formatLabel: now.formatLabel, artwork: art, isLossless: now.isLossless)
                     nowPlaying.update()
                 }
             } catch {
@@ -236,7 +239,7 @@ final class PlayerModel {
             guard !Task.isCancelled else { return }
             let stem = url.deletingPathExtension().lastPathComponent
             current = NowPlaying(url: url, title: t.title ?? stem, artist: t.artist ?? "", album: t.album,
-                                 formatLabel: probe?.label ?? url.pathExtension.uppercased(), artwork: art)
+                                 formatLabel: probe?.label ?? url.pathExtension.uppercased(), artwork: art, isLossless: probe?.isLossless)
             nowPlaying.update()
         }
     }
