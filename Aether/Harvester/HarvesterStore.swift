@@ -25,6 +25,8 @@ final class HarvesterStore {
     private(set) var searchError: String?
     private(set) var playlistImport: PlaylistImport?
     var selectedTrackIDs: Set<Int> = []
+    /// Bumped by `resetSearch()` so the search screen can also close whatever it has open.
+    private(set) var searchResets = 0
     var destination: URL
     private(set) var destinationFolders: [URL] = []
     var masterLookup: MasterLookup = .empty
@@ -152,6 +154,17 @@ final class HarvesterStore {
         } catch {
             searchError = HarvestEngine.message(for: error)
         }
+    }
+
+    /// Back to a blank search. Playback, downloads and the Tracks/Albums choice stay as they are.
+    func resetSearch() {
+        searchQuery = ""
+        trackResults = []
+        albumResults = []
+        selectedTrackIDs = []
+        playlistImport = nil
+        searchError = nil
+        searchResets += 1
     }
 
     private func showReconnecting(_ error: any Error) {

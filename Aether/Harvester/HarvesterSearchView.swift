@@ -7,10 +7,11 @@ struct HarvesterSearchView: View {
     @Environment(HarvesterStore.self) private var store
     @FocusState private var searchFocused: Bool
     @State private var focusTable = false
+    @State private var path = NavigationPath()
 
     var body: some View {
         @Bindable var store = store
-        NavigationStack {
+        NavigationStack(path: $path) {
             content
                 .navigationDestination(for: TidalAlbum.self) { AlbumTracksView(album: $0) }
                 .navigationDestination(for: GenreRoute.self) { GenrePlaylistsView(genre: $0.name) }
@@ -28,6 +29,11 @@ struct HarvesterSearchView: View {
             Text("Matched by ISRC or by artist and title.")
         }
         .onAppear { searchFocused = true }
+        .onChange(of: store.searchResets) {
+            path = NavigationPath()
+            focusTable = false
+            searchFocused = true
+        }
         .task(id: "\(store.searchScope.rawValue)|\(store.searchQuery)") {
             guard (try? await Task.sleep(for: .milliseconds(300))) != nil else { return }
             await store.search()
