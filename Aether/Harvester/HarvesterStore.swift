@@ -17,8 +17,11 @@ enum SearchScope: String, CaseIterable {
 final class HarvesterStore {
     private(set) var jobs: [JobModel] = []
     private(set) var history: [HistoryEntry] = []
-    var searchQuery = ""
-    var searchScope: SearchScope = .tracks
+    var searchQuery = "" {
+        // A playlist link isn't saved: restoring it would run the import again.
+        didSet { preferences.lastSearch = SpotifyImport.playlistID(from: searchQuery) == nil ? searchQuery : "" }
+    }
+    var searchScope: SearchScope = .tracks { didSet { preferences.lastSearchScope = searchScope.rawValue } }
     private(set) var trackResults: [TidalTrack] = []
     private(set) var albumResults: [TidalAlbum] = []
     private(set) var isSearching = false
@@ -86,6 +89,8 @@ final class HarvesterStore {
         self.paths = paths
         historyStore = HistoryStore(fileURL: paths.history)
         destination = preferences.inboxFolder
+        searchQuery = preferences.lastSearch
+        searchScope = SearchScope(rawValue: preferences.lastSearchScope) ?? .tracks
         client = HiFiClient(baseURL: preferences.hifiBaseURL)
         engine = HarvestEngine(pipeline: Self.pipeline(client: client),
                                checkpoints: CheckpointStore(fileURL: paths.checkpoints),

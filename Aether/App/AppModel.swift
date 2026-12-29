@@ -9,14 +9,15 @@ final class AppModel {
     let harvester: HarvesterStore
     let cosmos: CosmosStore
     let player: PlayerModel
-    var route: Route = .harvesterSearch
+    var route: Route = .harvesterSearch { didSet { preferences.lastRoute = route } }
     var isInspectorPresented = false
 
-    init(preferences: Preferences = Preferences()) {
+    init(preferences: Preferences = Preferences(), paths: AppPaths = .standard) {
         self.preferences = preferences
-        harvester = HarvesterStore(preferences: preferences)
-        cosmos = CosmosStore(preferences: preferences)
+        harvester = HarvesterStore(preferences: preferences, paths: paths)
+        cosmos = CosmosStore(preferences: preferences, paths: paths)
         player = PlayerModel(preferences: preferences)
+        route = Route.restored(preferences.lastRoute, masterFolder: preferences.masterFolder)
         // Owned by the model, not a view: downloads and the folder watcher keep running with the window closed.
         // Under unit tests the app is only a host: it must not touch the user's library or saved state.
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {

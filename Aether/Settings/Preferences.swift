@@ -17,6 +17,9 @@ final class Preferences {
         static let filenameTemplate = "filenameTemplate"
         static let alacFolder = "alacFolder"
         static let recentSearches = "recentSearches"
+        static let lastRoute = "lastRoute"
+        static let lastSearch = "lastSearch"
+        static let lastSearchScope = "lastSearchScope"
     }
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -48,6 +51,10 @@ final class Preferences {
 
     var recentSearches: [String] { didSet { defaults.set(recentSearches, forKey: Key.recentSearches) } }
 
+    var lastRoute: Route? { didSet { defaults.set(try? JSONEncoder().encode(lastRoute), forKey: Key.lastRoute) } }
+    var lastSearch: String { didSet { defaults.set(lastSearch, forKey: Key.lastSearch) } }
+    var lastSearchScope: String { didSet { defaults.set(lastSearchScope, forKey: Key.lastSearchScope) } }
+
     var inboxFolder: URL { masterFolder.appending(path: inboxFolderName) }
     var alacFolder: URL { alacFolderOverride ?? masterFolder.appending(path: "AMs") }
 
@@ -65,6 +72,9 @@ final class Preferences {
         filenameTemplate = defaults.string(forKey: Key.filenameTemplate) ?? FileNaming.defaultTemplate
         alacFolderOverride = defaults.string(forKey: Key.alacFolder).map { URL(filePath: $0) }
         recentSearches = defaults.stringArray(forKey: Key.recentSearches) ?? []
+        lastRoute = defaults.data(forKey: Key.lastRoute).flatMap { try? JSONDecoder().decode(Route.self, from: $0) }
+        lastSearch = defaults.string(forKey: Key.lastSearch) ?? ""
+        lastSearchScope = defaults.string(forKey: Key.lastSearchScope) ?? ""
         rekordboxXMLURL = defaults.string(forKey: Key.xmlURL).map { URL(filePath: $0) }
             ?? home.appending(path: "Music/Aether/rekordbox.xml")
     }
