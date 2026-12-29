@@ -33,6 +33,7 @@ final class CosmosStore {
     var infoTarget: InfoTarget?
     var convertTarget: ConvertTarget?
     var verifying: Set<String> = []
+    var notice: Notice?
 
     @ObservationIgnored var onLookupChanged: ((MasterLookup) -> Void)?
     @ObservationIgnored var onRelocated: (([FileMove]) -> Void)?
@@ -69,23 +70,51 @@ final class CosmosStore {
 
     func saveTags(_ draft: TagDraft, for items: [LibraryItem], undoManager: UndoManager?) async {
         let urls = items.map(url(for:)).filter(TagIO.isWritable)
-        let before = await Task.detached(priority: .userInitiated) { urls.map { (try? TagIO.read($0)) ?? TrackTags() } }.value
-        let after = before.map(draft.applied(to:))
-        await write(after, to: urls)
+        // A file whose tags can't be read is left alone: writing over it would drop whatever it holds.
+        let (readable, unreadable) = await Task.detached(priority: .userInitiated) {
+            var readable: [(url: URL, tags: TrackTags)] = []
+            var unreadable: [URL] = []
+            for url in urls {
+                if let tags = try? TagIO.read(url) { readable.append((url, tags)) } else { unreadable.append(url) }
+            }
+            return (readable, unreadable)
+        }.value
+        let changes = readable.map { (url: $0.url, before: $0.tags, after: draft.applied(to: $0.tags)) }
+        let failed = await write(changes.map { ($0.url, $0.after) })
+        reportUnsaved(unreadable + failed)
+
+        let saved = changes.filter { !failed.contains($0.url) }
+        guard !saved.isEmpty else { return }
+        let before = saved.map { ($0.url, $0.before) }
+        let after = saved.map { ($0.url, $0.after) }
         undoManager?.registerUndo(withTarget: self) { store in
             Task { @MainActor in
-                await store.write(before, to: urls)
-                undoManager?.registerUndo(withTarget: store) { s in Task { @MainActor in await s.write(after, to: urls) } }
+                store.reportUnsaved(await store.write(before))
+                undoManager?.registerUndo(withTarget: store) { s in Task { @MainActor in s.reportUnsaved(await s.write(after)) } }
             }
         }
         undoManager?.setActionName(items.count == 1 ? "Edit Tags" : "Edit Tags of \(items.count) Tracks")
     }
 
-    private func write(_ tags: [TrackTags], to urls: [URL]) async {
-        await Task.detached(priority: .userInitiated) {
-            for (t, url) in zip(tags, urls) { try? TagIO.write(t, to: url) }
+    /// Returns the files that couldn't be written.
+    private func write(_ tags: [(URL, TrackTags)]) async -> [URL] {
+        let failed = await Task.detached(priority: .userInitiated) {
+            tags.compactMap { url, tags -> URL? in
+                do { try TagIO.write(tags, to: url); return nil } catch { return url }
+            }
         }.value
         await rescan()
+        return failed
+    }
+
+    func reportUnsaved(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        notice = Notice(title: "Tags weren't saved", message: Self.fileList(urls))
+    }
+
+    static func fileList(_ urls: [URL]) -> String {
+        let shown = urls.prefix(5).map(\.lastPathComponent).joined(separator: "\n")
+        return urls.count > 5 ? "\(shown)\nand \(urls.count - 5) more" : shown
     }
 
     // MARK: Lifecycle
