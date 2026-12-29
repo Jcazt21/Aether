@@ -53,6 +53,13 @@ struct TrackTable: View {
                     store.requestEnqueue(tracks.filter { ids.contains($0.id) })
                 }
                 .disabled(ids.isEmpty)
+                if ids.count == 1, let track = tracks.first(where: { ids.contains($0.id) }) {
+                    Divider()
+                    Button("More by \(track.primaryArtistName)") { store.searchArtist(of: track) }
+                    if let album = track.album {
+                        Button("Go to Album") { Task { await store.openAlbum(id: album.id) } }
+                    }
+                }
                 Divider()
                 Button("Copy Tidal Link") {
                     let links = tracks.filter { ids.contains($0.id) }.map { "https://tidal.com/track/\($0.id)" }

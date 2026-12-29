@@ -29,7 +29,15 @@ struct HarvesterSearchView: View {
         } message: {
             Text("Matched by ISRC or by artist and title.")
         }
-        .onAppear { searchFocused = true }
+        .onAppear {
+            searchFocused = true
+            store.albumToOpen = nil   // asked for on a screen the user has since left
+        }
+        .onChange(of: store.albumToOpen) { _, album in
+            guard let album else { return }
+            path.append(album)
+            store.albumToOpen = nil
+        }
         .onChange(of: store.focusRequests) { searchFocused = true }
         .onChange(of: store.searchResets) {
             path = NavigationPath()

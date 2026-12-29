@@ -29,6 +29,7 @@ final class HarvesterStore {
     private(set) var searchResets = 0
     /// Bumped when something asks for the cursor in the search field (⌘F).
     private(set) var focusRequests = 0
+    var albumToOpen: TidalAlbum?
 
     func requestSearchFocus() { focusRequests += 1 }
 
@@ -175,6 +176,24 @@ final class HarvesterStore {
         playlistImport = nil
         searchError = nil
         searchResets += 1
+    }
+
+    /// A search by name: there is no artist catalogue to browse, so namesakes can show up.
+    func searchArtist(of track: TidalTrack) {
+        resetSearch()
+        searchScope = .tracks
+        searchQuery = track.primaryArtistName
+        rememberSearch()
+    }
+
+    /// Fetches the album so the search screen can push it.
+    func openAlbum(id: Int) async {
+        do {
+            albumToOpen = try await client.album(id: id).album
+        } catch {
+            Log.harvester.error("album open failed: \(error, privacy: .private)")
+            notice = Notice(title: "Couldn't open the album", message: HarvestEngine.message(for: error))
+        }
     }
 
     private func showReconnecting(_ error: any Error) {
