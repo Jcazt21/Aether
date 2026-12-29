@@ -69,6 +69,7 @@ struct HarvesterSearchView: View {
                         .onExitCommand { store.searchQuery = "" }
                         .onKeyPress(.downArrow) { moveFocusToTable() ? .handled : .ignored }
                         .frame(width: 200)
+                        .background(SearchFieldFocus(request: store.focusRequests + store.searchResets))
                     if !store.searchQuery.isEmpty {
                         Button { store.searchQuery = "" } label: { Image(systemName: "xmark.circle.fill") }
                             .buttonStyle(.plain).foregroundStyle(.secondary)
