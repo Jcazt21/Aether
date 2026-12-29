@@ -37,12 +37,17 @@ final class CosmosStore {
     @ObservationIgnored var onLookupChanged: ((MasterLookup) -> Void)?
     @ObservationIgnored var onRelocated: (([FileMove]) -> Void)?
     @ObservationIgnored private let preferences: Preferences
-    @ObservationIgnored let journal = MoveJournal(fileURL: AppPaths.moveJournal)
+    @ObservationIgnored private let paths: AppPaths
+    @ObservationIgnored let journal: MoveJournal
     @ObservationIgnored private var watcher: FolderWatcher?
     @ObservationIgnored private var duplicateIDs: Set<String> = []
     @ObservationIgnored private var scanQueued = false
 
-    init(preferences: Preferences) { self.preferences = preferences }
+    init(preferences: Preferences, paths: AppPaths = .standard) {
+        self.preferences = preferences
+        self.paths = paths
+        journal = MoveJournal(fileURL: paths.moveJournal)
+    }
 
     var root: URL { preferences.masterFolder }
     /// Where converted ALAC files are written.
@@ -86,7 +91,7 @@ final class CosmosStore {
     // MARK: Lifecycle
 
     func start() async {
-        let cached = IndexStore.load(from: AppPaths.index, root: root)
+        let cached = IndexStore.load(from: paths.index, root: root)
         if !cached.isEmpty { items = cached.values.sorted { $0.relativePath < $1.relativePath } }
         await rescan()
         watcher = FolderWatcher(url: root, latency: 1.0)
@@ -105,7 +110,8 @@ final class CosmosStore {
             items = result.items
             folders = result.folders.map { name in FolderSummary(name: name, count: result.items.count { $0.folder == name }) }
             let snapshot = result.items
-            Task.detached(priority: .utility) { try? IndexStore.save(snapshot, root: root, to: AppPaths.index) }
+            let index = paths.index
+            Task.detached(priority: .utility) { try? IndexStore.save(snapshot, root: root, to: index) }
         } while scanQueued
         isScanning = false
     }

@@ -84,18 +84,21 @@ final class HarvesterStore {
     @ObservationIgnored private let preferences: Preferences
     @ObservationIgnored private var client: HiFiClient
     @ObservationIgnored private let engine: HarvestEngine
-    @ObservationIgnored private let historyStore = HistoryStore(fileURL: AppPaths.history)
+    @ObservationIgnored private let paths: AppPaths
+    @ObservationIgnored private let historyStore: HistoryStore
     @ObservationIgnored private var jobsByID: [UUID: JobModel] = [:]
     @ObservationIgnored private var activity: (any NSObjectProtocol)?
     @ObservationIgnored private var batchVerified = 0
     @ObservationIgnored private var batchFailed = 0
 
-    init(preferences: Preferences) {
+    init(preferences: Preferences, paths: AppPaths = .standard) {
         self.preferences = preferences
+        self.paths = paths
+        historyStore = HistoryStore(fileURL: paths.history)
         destination = preferences.inboxFolder
         client = HiFiClient(baseURL: preferences.hifiBaseURL)
         engine = HarvestEngine(pipeline: Self.pipeline(client: client),
-                               checkpoints: CheckpointStore(fileURL: AppPaths.checkpoints),
+                               checkpoints: CheckpointStore(fileURL: paths.checkpoints),
                                maxConcurrent: preferences.maxConcurrentDownloads)
     }
 
@@ -112,7 +115,7 @@ final class HarvesterStore {
     func start() async {
         history = await historyStore.all()
         refreshDestinationFolders()
-        if let data = try? Data(contentsOf: AppPaths.queue),
+        if let data = try? Data(contentsOf: paths.queue),
            let pending = try? JSONDecoder().decode([HarvestRequest].self, from: data), !pending.isEmpty {
             register(pending)
             await engine.enqueue(pending)
@@ -345,7 +348,7 @@ final class HarvesterStore {
 
     private func persistQueueAndActivity() async {
         let pending = await engine.pendingRequests
-        try? JSONEncoder().encode(pending).write(to: AppPaths.queue, options: .atomic)
+        try? JSONEncoder().encode(pending).write(to: paths.queue, options: .atomic)
 
         let active = activeCount
         NSApp.dockTile.badgeLabel = active > 0 ? "\(active)" : nil

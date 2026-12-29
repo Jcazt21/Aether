@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 
 @MainActor
@@ -16,8 +17,11 @@ final class AppModel {
         cosmos = CosmosStore(preferences: preferences)
         player = PlayerModel(preferences: preferences)
         // Owned by the model, not a view: downloads and the folder watcher keep running with the window closed.
-        Task { [harvester] in await harvester.start() }
-        Task { [cosmos] in await cosmos.start() }
+        // Under unit tests the app is only a host: it must not touch the user's library or saved state.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            Task { [harvester] in await harvester.start() }
+            Task { [cosmos] in await cosmos.start() }
+        }
         // Rescans land ~1 s after a download. Applying the new lookup while the search Table is being torn down
         // (user switches screen) updates a dead row view and traps in AttributeGraph, so defer it while hidden.
         cosmos.onLookupChanged = { [harvester, weak self] lookup in

@@ -9,7 +9,8 @@ import Testing
 @MainActor
 @Suite struct DuplicateGateTests {
     @Test func exactMatchesAreHeldForConfirmation() throws {
-        let store = HarvesterStore(preferences: Preferences(defaults: UserDefaults(suiteName: UUID().uuidString)!))
+        let env = try TestEnvironment()
+        let store = HarvesterStore(preferences: env.preferences, paths: env.paths)
         store.masterLookup = MasterLookup(items: [LibraryItem(
             relativePath: "UK House/Prospa - Dreams.flac", fileSize: 1, modified: .distantPast,
             format: AudioFormatInfo(codec: .flac, sampleRate: 44_100, bitDepth: 16, channels: 2, duration: 1, bitRate: nil),

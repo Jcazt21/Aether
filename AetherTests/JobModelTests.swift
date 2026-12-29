@@ -47,8 +47,8 @@ import Testing
     }
 
     @Test func progressTicksDoNotInvalidateSummaryCounts() async throws {
-        let defaults = UserDefaults(suiteName: "test.\(UUID().uuidString)")!
-        let store = HarvesterStore(preferences: Preferences(defaults: defaults))
+        let env = try TestEnvironment()
+        let store = HarvesterStore(preferences: env.preferences, paths: env.paths)
         let request = try job().request
         store.register([request])
         let model = try #require(store.jobs.first)
