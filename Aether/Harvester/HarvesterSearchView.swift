@@ -29,6 +29,7 @@ struct HarvesterSearchView: View {
             Text("Matched by ISRC or by artist and title.")
         }
         .onAppear { searchFocused = true }
+        .onChange(of: store.focusRequests) { searchFocused = true }
         .onChange(of: store.searchResets) {
             path = NavigationPath()
             focusTable = false

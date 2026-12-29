@@ -27,6 +27,10 @@ final class HarvesterStore {
     var selectedTrackIDs: Set<Int> = []
     /// Bumped by `resetSearch()` so the search screen can also close whatever it has open.
     private(set) var searchResets = 0
+    /// Bumped when something asks for the cursor in the search field (⌘F).
+    private(set) var focusRequests = 0
+
+    func requestSearchFocus() { focusRequests += 1 }
     var destination: URL
     private(set) var destinationFolders: [URL] = []
     var masterLookup: MasterLookup = .empty

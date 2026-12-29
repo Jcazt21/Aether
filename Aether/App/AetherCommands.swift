@@ -18,6 +18,13 @@ struct AetherCommands: Commands {
             Button("Master") { model.route = .cosmosAll }
                 .keyboardShortcut("3")
         }
+        CommandGroup(after: .textEditing) {
+            Button("Find in Tidal") {
+                model.route = .harvesterSearch
+                model.harvester.requestSearchFocus()
+            }
+            .keyboardShortcut("f")
+        }
         CommandMenu("Hermes") {
             Button("Download Selection") { model.harvester.enqueueSelection() }
                 .keyboardShortcut("d")
