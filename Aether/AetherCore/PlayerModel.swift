@@ -62,7 +62,8 @@ final class PlayerModel {
     private(set) var signal: SignalPath?
     private(set) var queue = PlayQueue()
     var meteringVisible = false { didSet { engine.setMetering(meteringVisible) } }
-    private(set) var previewingTrackID: Int?
+    private(set) var previewingTrack: TidalTrack?
+    var previewingTrackID: Int? { previewingTrack?.id }
     private(set) var isPreparingPreview = false
     /// Set when neither the stream nor the cached-file fallback could play `trackID`.
     private(set) var previewFailure: (trackID: Int, reason: String)?
@@ -99,7 +100,7 @@ final class PlayerModel {
         if previewingTrackID == track.id, current != nil { toggle(); return }
         previewTask?.cancel()
         engine.meter.reset()
-        previewingTrackID = track.id
+        previewingTrack = track
         isPreparingPreview = true
         previewFailure = nil
         previewTask = Task {
@@ -139,7 +140,7 @@ final class PlayerModel {
                 guard previewingTrackID == track.id else { return }
                 play(urls: [url], startAt: 0)
                 engine.seek(to: startFraction * duration)
-                previewingTrackID = track.id
+                previewingTrack = track
             }
         }
     }
@@ -220,7 +221,7 @@ final class PlayerModel {
         guard let url else { return }
         loadTask?.cancel()
         previewTask?.cancel()
-        previewingTrackID = nil
+        previewingTrack = nil
         engine.meter.reset()
         isPreparingPreview = false
         engine.bitPerfect = preferences.bitPerfect

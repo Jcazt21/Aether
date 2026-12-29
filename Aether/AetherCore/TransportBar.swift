@@ -1,12 +1,16 @@
 import AetherCore
+import Cosmos
+import Harvester
+import HiFiClient
 import SwiftUI
 
 struct TransportBar: View {
     @Environment(PlayerModel.self) private var player
+    @Environment(Preferences.self) private var preferences
+    @Environment(HarvesterStore.self) private var harvester
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.displayScale) private var displayScale
     @State private var showSignal = false
-    @State private var scrubbing = false
 
     var body: some View {
         if let now = player.current {
@@ -19,36 +23,24 @@ struct TransportBar: View {
                         transportButton("forward.fill", "Next") { player.next() }
                     }
 
-                    ZStack {
-                        HStack(spacing: Tokens.Space.m) {
-                            artwork(now)
-                            VStack(alignment: .leading, spacing: 3) {
-                                VStack(alignment: .leading, spacing: 0) {
-                                    Text(now.title).font(.callout.weight(.semibold)).lineLimit(1)
-                                    Text(now.artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                }
-                                ProgressLine(expanded: false)
+                    HStack(spacing: Tokens.Space.m) {
+                        artwork(now)
+                        VStack(alignment: .leading, spacing: 3) {
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(now.title).font(.callout.weight(.semibold)).lineLimit(1)
+                                Text(player.previewingTrack == nil ? now.artist : "\(now.artist) · TIDAL preview")
+                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
+                            ProgressLine()
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .opacity(scrubbing ? 0 : 1)
-
-                        ProgressLine(expanded: true)
-                            .opacity(scrubbing ? 1 : 0)
-                            .allowsHitTesting(scrubbing)
                     }
-                    .frame(minWidth: 220, maxWidth: .infinity)
-                    .contentShape(.rect)
-                    .onHover { scrubbing = $0 }
-                    .animation(.easeOut(duration: 0.15), value: scrubbing)
+                    .frame(minWidth: 220, maxWidth: .infinity, alignment: .leading)
 
-                    Button { showSignal.toggle() } label: {
-                        Readout(player.signal.map { $0.isBitPerfect ? "\(now.formatLabel) · BIT-PERFECT" : now.formatLabel } ?? now.formatLabel,
-                                tone: player.signal?.isBitPerfect == true ? .signal : .secondary)
+                    HStack(spacing: Tokens.Space.s) {
+                        // While the next preview loads, the bar still shows the old song: no button for the wrong one.
+                        if let track = player.previewingTrack, !player.isPreparingPreview { downloadButton(track) }
+                        qualityChip(now)
                     }
-                    .buttonStyle(.borderless)
-                    .help("Signal path")
-                    .popover(isPresented: $showSignal, arrowEdge: .top) { SignalPopover() }
                 }
                 .padding(.horizontal, Tokens.Space.l)
                 .padding(.vertical, Tokens.Space.s)
@@ -57,11 +49,61 @@ struct TransportBar: View {
                 }
                 .glassEffect(reduceTransparency ? .identity : .regular, in: .capsule)
             }
-            .frame(maxWidth: 680)
+            .frame(maxWidth: 720)
             .padding(.horizontal, Tokens.Space.l)
             .padding(.bottom, Tokens.Space.m)
             .frame(maxWidth: .infinity)
+            // Follows volume and device changes made outside the app. No timer while paused.
+            .task(id: player.state == .playing) {
+                while player.state == .playing, !Task.isCancelled {
+                    player.refreshSignal()
+                    try? await Task.sleep(for: .seconds(2))
+                }
+            }
         }
+    }
+
+    private func qualityChip(_ now: NowPlaying) -> some View {
+        let story = player.signal.map {
+            SignalStory(signal: $0, isLossless: now.isLossless, isStream: !now.url.isFileURL,
+                        formatLabel: now.formatLabel, bitPerfectEnabled: preferences.bitPerfect)
+        }
+        let pristine = story?.isPristine == true
+        return Button { showSignal.toggle() } label: {
+            HStack(spacing: Tokens.Space.xs) {
+                if let story { Image(systemName: story.symbol) }
+                Text(verbatim: story?.chip ?? now.formatLabel)
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(pristine ? AnyShapeStyle(Tokens.signal) : AnyShapeStyle(.primary))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(pristine ? AnyShapeStyle(Tokens.signal.opacity(0.14)) : AnyShapeStyle(Tokens.hairline)))
+            .contentShape(.capsule)
+            .fixedSize()
+        }
+        .buttonStyle(.plain)
+        .help("Signal path")
+        .accessibilityLabel("Signal path: \(story?.chip ?? now.formatLabel)")
+        .popover(isPresented: $showSignal, arrowEdge: .top) { SignalPopover() }
+    }
+
+    private func downloadButton(_ track: TidalTrack) -> some View {
+        let inMaster = if case .exact = harvester.masterMatch(for: track) { true } else { false }
+        let state = PreviewDownload(inMaster: inMaster, phase: harvester.jobs.last { $0.request.track.id == track.id }?.phase)
+        let (symbol, label): (String, String) = switch state {
+        case .available: ("arrow.down.circle", "Download to \(harvester.destination.lastPathComponent)")
+        case .inProgress: ("arrow.down.circle.dotted", "Downloading")
+        case .inLibrary: ("checkmark.circle.fill", "Already in your library")
+        case .failed: ("exclamationmark.arrow.circlepath", "Download failed. Try again")
+        }
+        return Button { harvester.requestEnqueue([track]) } label: {
+            Image(systemName: symbol).font(.title3).frame(width: 28, height: 28)
+        }
+        .buttonStyle(.borderless)
+        .disabled(state == .inProgress || state == .inLibrary)
+        .help(label)
+        .accessibilityLabel(label)
     }
 
     private func artwork(_ now: NowPlaying) -> some View {
@@ -86,11 +128,11 @@ struct TransportBar: View {
     }
 }
 
-/// Seekable progress line. Collapsed it is a hairline under the title; expanded (on hover) it shows elapsed/remaining time.
+/// Seekable progress line with elapsed and remaining time. A knob appears on hover.
 private struct ProgressLine: View {
-    let expanded: Bool
     @Environment(PlayerModel.self) private var player
     @State private var width: CGFloat = 1
+    @State private var hovering = false
 
     var body: some View {
         // Accessibility sits outside the TimelineView: rebuilding the a11y tree at 15 fps while views
@@ -99,18 +141,24 @@ private struct ProgressLine: View {
             let duration = player.duration
             let time = player.currentTime
             let progress = duration > 0 ? min(time / duration, 1) : 0
-            HStack(spacing: Tokens.Space.m) {
-                if expanded { Readout(format(time)).frame(minWidth: 36, alignment: .trailing) }
+            HStack(spacing: Tokens.Space.s) {
+                Readout(format(time)).frame(minWidth: 32, alignment: .trailing)
                 ZStack(alignment: .leading) {
                     Capsule().fill(.secondary.opacity(0.3))
                     Capsule().fill(.primary).frame(width: width * progress)
                 }
-                .frame(height: expanded ? 6 : 3)
+                .frame(height: hovering ? 6 : 4)
+                .overlay(alignment: .leading) {
+                    Circle().fill(.primary).frame(width: 10, height: 10)
+                        .offset(x: width * progress - 5)
+                        .opacity(hovering ? 1 : 0)
+                }
                 .frame(height: 14)
                 .contentShape(.rect)
                 .gesture(DragGesture(minimumDistance: 0).onChanged { player.seek(toFraction: Double($0.location.x / max(width, 1))) })
+                .onHover { hovering = $0 }
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-                if expanded { Readout("-" + format(max(duration - time, 0))).frame(minWidth: 40, alignment: .leading) }
+                Readout("-" + format(max(duration - time, 0))).frame(minWidth: 36, alignment: .leading)
             }
             .accessibilityHidden(true)
         }
@@ -118,7 +166,6 @@ private struct ProgressLine: View {
             Slider(value: Binding(get: { player.duration > 0 ? player.currentTime / player.duration : 0 },
                                   set: { player.seek(toFraction: $0) }))
                 .accessibilityLabel("Position")
-                .accessibilityHidden(expanded)
         }
     }
 
