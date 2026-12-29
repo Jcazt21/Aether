@@ -84,3 +84,23 @@ import Testing
         #expect(undo.canUndo)
     }
 }
+
+@MainActor
+@Suite struct FileActionFailureTests {
+    @Test func failedRenameIsReportedAndLeavesFilesInPlace() async throws {
+        let env = try TestEnvironment()
+        let root = env.preferences.masterFolder
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        for name in ["a.flac", "b.flac", "taken.flac"] { try Data(name.utf8).write(to: root.appending(path: name)) }
+        let store = CosmosStore(preferences: env.preferences, paths: env.paths)
+        let undo = UndoManager()
+
+        await store.applyRenames([FileMove(from: root.appending(path: "a.flac"), to: root.appending(path: "a2.flac")),
+                                  FileMove(from: root.appending(path: "b.flac"), to: root.appending(path: "taken.flac"))],
+                                 undoManager: undo)
+
+        #expect(store.notice != nil)
+        #expect(FileManager.default.fileExists(atPath: root.appending(path: "a.flac").path))
+        #expect(!undo.canUndo)
+    }
+}
