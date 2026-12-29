@@ -103,6 +103,14 @@ struct StreamPlaybackTests {
         #expect(engine.state == .idle)
     }
 
+    /// The seek queues audio again, so the following play must resume it rather than queue a second copy.
+    @Test func seekingAFinishedStreamLeavesItPaused() async throws {
+        _ = try await ending { try await load() }
+        engine.seek(to: 0.4)
+        #expect(engine.state == .paused)
+        #expect(try await ending { try engine.play() } == [.finished])
+    }
+
     @Test func survivesAnOutputDeviceChange() async throws {
         let endings = try await ending {
             try await load()

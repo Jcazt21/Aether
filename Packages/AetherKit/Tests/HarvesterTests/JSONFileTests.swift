@@ -28,6 +28,16 @@ import Testing
         #expect(await store.loadIssue != nil)
     }
 
+    @Test func reopeningADamagedFileDoesNotPileUpCopies() async throws {
+        let dir = try folder(), file = dir.appending(path: "history.json")
+        try Data("{ not json".utf8).write(to: file)
+
+        _ = HistoryStore(fileURL: file)
+        _ = HistoryStore(fileURL: file)
+
+        #expect(try copies(in: dir).count == 1)
+    }
+
     @Test func oneBadEntryDoesNotTakeTheOthersWithIt() async throws {
         let dir = try folder(), file = dir.appending(path: "history.json")
         let seed = HistoryStore(fileURL: file)

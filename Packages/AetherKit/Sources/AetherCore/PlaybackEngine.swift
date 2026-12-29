@@ -265,6 +265,7 @@ public final class PlaybackEngine {
             let frame = Int64(min(max(seconds, 0), track.duration) * track.sampleRate)
             do {
                 try startStreaming(atFrame: min(frame, max(track.frames - 1, 0)))
+                if state == .idle { state = .paused }
                 if wasPlaying { try player.playAudio() }
             } catch {
                 streamStopped(generation, by: error)

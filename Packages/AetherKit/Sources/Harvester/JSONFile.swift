@@ -61,6 +61,7 @@ public struct JSONFile: Sendable {
     }
 
     private func preserve() -> JSONFileIssue {
+        if let earlier = existingCopy() { return .damaged(copy: earlier) }
         let copy = url.deletingPathExtension()
             .appendingPathExtension("damaged-\(UUID().uuidString.prefix(8)).\(url.pathExtension)")
         do {
@@ -70,6 +71,16 @@ public struct JSONFile: Sendable {
             Self.log.error("could not set aside damaged file: \(error, privacy: .private)")
             return .unreadable
         }
+    }
+
+    /// A copy made on an earlier launch of these same bytes.
+    private func existingCopy() -> URL? {
+        let folder = url.deletingLastPathComponent()
+        let prefix = url.deletingPathExtension().lastPathComponent + ".damaged-"
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        return names.filter { $0.hasPrefix(prefix) }
+            .map { folder.appending(path: $0) }
+            .first { FileManager.default.contentsEqual(atPath: $0.path, andPath: url.path) }
     }
 
     private struct Lenient<Element: Decodable>: Decodable {
