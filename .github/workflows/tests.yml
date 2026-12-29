@@ -1,0 +1,26 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # macOS 27 image: the project's deployment target.
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Package tests
+        run: swift test --package-path Packages/AetherKit
+      - name: App tests
+        run: >
+          xcodebuild test -project Aether.xcodeproj -scheme Aether -destination 'platform=macOS'
+          -only-testing:AetherTests CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
