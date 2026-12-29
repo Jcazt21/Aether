@@ -78,7 +78,8 @@ final class PlayerModel {
     init(preferences: Preferences) {
         self.preferences = preferences
         engine.onStateChange = { [weak self] in self?.syncState() }
-        engine.onFinish = { [weak self] in self?.next() }
+        engine.onFinish = { [weak self] in self?.playbackFinished() }
+        engine.onStreamError = { [weak self] error in self?.streamFailed(error) }
         nowPlaying = NowPlayingBridge(player: self)
     }
 
@@ -110,7 +111,8 @@ final class PlayerModel {
                 let startFrame = PreviewStart.frame(fraction: startFraction, totalFrames: Int64(manifest.totalSamples))
                 _ = try await engine.loadStream(manifest: manifest, initSegment: initData, bitDepth: info.bitDepth,
                                                 startFrame: startFrame) { url in
-                    [UInt8](try await session.data(from: url).0)
+                    let (data, response) = try await session.data(from: url)
+                    return try Self.segmentBytes(data, response)
                 }
                 current = NowPlaying(url: manifest.initializationURL, title: track.displayTitle, artist: track.allArtistNames,
                                      album: track.album?.title, formatLabel: "TIDAL · \(info.bitDepth ?? 16)/44.1 · STREAM", artwork: nil)
@@ -162,7 +164,23 @@ final class PlayerModel {
         return PreparedStream(info: info, manifest: manifest, initSegment: [UInt8](data))
     }
 
+    nonisolated static func segmentBytes(_ data: Data, _ response: URLResponse) throws -> [UInt8] {
+        if let status = (response as? HTTPURLResponse)?.statusCode, !(200..<300).contains(status) { throw HiFiError.http(status) }
+        return [UInt8](data)
+    }
+
+    /// A preview ends where it is; only the local queue moves on to the next track.
+    private func playbackFinished() {
+        if !engine.isStreaming { next() }
+    }
+
+    private func streamFailed(_ error: any Error) {
+        guard let id = previewingTrackID else { return }
+        previewFailure = (id, "Preview interrupted. Press play to try again. (\(error.localizedDescription))")
+    }
+
     func toggle() {
+        previewFailure = nil
         if current == nil, let url = queue.current { load(url, autoplay: true); return }
         try? engine.toggle()
     }

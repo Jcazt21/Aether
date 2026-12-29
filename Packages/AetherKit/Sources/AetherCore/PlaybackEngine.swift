@@ -29,6 +29,8 @@ public final class PlaybackEngine {
     public var bitPerfect = true
     public var onFinish: (() -> Void)?
     public var onStateChange: (() -> Void)?
+    /// A stream couldn't go on. Playback is paused where it stopped; `play()` tries again from there.
+    public var onStreamError: ((any Error) -> Void)?
     public let meter = MeterTap()
 
     private let engine = AVAudioEngine()
@@ -44,6 +46,12 @@ public final class PlaybackEngine {
     private var configObserver: (any NSObjectProtocol)?
     private var streamTask: Task<Void, Never>?
     private var streamSource: StreamSource?
+    private let retrySleep: @Sendable (Duration) async throws -> Void
+    private var streamFailed = false
+    /// Last position read from the player. The render clock is gone once the engine stops.
+    private var lastPosition: Double?
+
+    public var isStreaming: Bool { file == nil && streamSource != nil }
 
     private struct StreamSource {
         let manifest: DashManifest
@@ -51,8 +59,10 @@ public final class PlaybackEngine {
         let fetch: @Sendable (URL) async throws -> [UInt8]
     }
 
-    public init(outputDevice: @escaping @MainActor () -> (any SampleRateDevice)? = { OutputDevice.defaultOutput() }) {
+    public init(outputDevice: @escaping @MainActor () -> (any SampleRateDevice)? = { OutputDevice.defaultOutput() },
+                retrySleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.outputDevice = outputDevice
+        self.retrySleep = retrySleep
         engine.attach(player)
         configObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
@@ -101,9 +111,14 @@ public final class PlaybackEngine {
     }
 
     public func play() throws {
-        guard file != nil, state != .playing else { return }
+        guard file != nil || streamSource != nil, state != .playing else { return }
         if !engine.isRunning { try engine.start() }
-        if !isScheduled { schedule(from: startFrame) }
+        if isStreaming {
+            // A finished or failed stream has nothing queued: fetch again from where it stopped.
+            if streamFailed || state == .idle { try startStreaming(atFrame: startFrame) }
+        } else if !isScheduled {
+            schedule(from: startFrame)
+        }
         try player.playAudio()
         state = .playing
     }
@@ -123,6 +138,8 @@ public final class PlaybackEngine {
         if isScheduled || state == .playing || streamSource != nil { player.stop() }
         isScheduled = false
         startFrame = 0
+        lastPosition = nil
+        streamFailed = false
         if state != .idle { state = file == nil ? .idle : .paused }
     }
 
@@ -163,23 +180,67 @@ public final class PlaybackEngine {
         let (index, segmentStart) = manifest.segmentLocation(forFrame: frame)
         let skip = AVAudioFrameCount(max(min(frame - segmentStart, track.frames), 0))
         startFrame = segmentStart + Int64(skip)
+        lastPosition = nil
+        streamFailed = false
         generation += 1
         let token = generation
         let inFlight = InFlightCounter()
         let numbers = Array(manifest.segmentNumbers).dropFirst(index)
+        let retrySleep = retrySleep
         streamTask = Task { [weak self] in
+            /// Sleeps in small steps until `ready`, keeping the last known position fresh. Throws when cancelled.
+            @MainActor func wait(until ready: () -> Bool) async throws {
+                while !ready() {
+                    _ = self?.currentTime
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+            }
             var trim = skip
-            for number in numbers {
-                while inFlight.value >= 3 { try? await Task.sleep(for: .milliseconds(100)) }
-                guard !Task.isCancelled, let bytes = try? await fetch(manifest.mediaURL(number: number)),
-                      let decoded = try? decoder.decode(segment: bytes), let self, self.generation == token else { return }
-                let pcm = trim > 0 ? Self.dropping(trim, from: decoded) : decoded
-                trim = 0
-                guard let pcm else { continue }
-                inFlight.increment()
-                self.player.scheduleBuffer(pcm, completionCallbackType: .dataPlayedBack) { _ in inFlight.decrement() }
+            do {
+                for number in numbers {
+                    try await wait { inFlight.value < 3 }
+                    let bytes = try await withReconnect(maxAttempts: 4, sleep: retrySleep) {
+                        try await fetch(manifest.mediaURL(number: number))
+                    }
+                    let decoded = try decoder.decode(segment: bytes)
+                    guard let self, self.generation == token else { return }
+                    let pcm = trim > 0 ? Self.dropping(trim, from: decoded) : decoded
+                    trim = 0
+                    guard let pcm else { continue }
+                    inFlight.increment()
+                    self.player.scheduleBuffer(pcm, completionCallbackType: .dataPlayedBack) { _ in inFlight.decrement() }
+                }
+                try await wait { inFlight.value == 0 }
+                self?.streamFinished(token)
+            } catch {
+                guard !Task.isCancelled else { return }
+                // Let what is already queued play out before reporting.
+                do { try await wait { inFlight.value == 0 } } catch { return }
+                self?.streamStopped(token, by: error)
             }
         }
+    }
+
+    private func streamFinished(_ token: Int) {
+        guard token == generation else { return }
+        player.stop()
+        startFrame = 0
+        lastPosition = nil
+        state = .idle
+        onFinish?()
+    }
+
+    private func streamStopped(_ token: Int, by error: any Error) {
+        guard token == generation, let track else { return }
+        Self.log.error("stream failed: \(error, privacy: .private)")
+        let position = AVAudioFramePosition(currentTime * track.sampleRate)
+        generation += 1
+        player.stop()
+        startFrame = position
+        lastPosition = nil
+        streamFailed = true
+        state = .paused
+        onStreamError?(error)
     }
 
     private static func dropping(_ frames: AVAudioFrameCount, from buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
@@ -202,8 +263,12 @@ public final class PlaybackEngine {
             streamTask?.cancel()
             player.stop()
             let frame = Int64(min(max(seconds, 0), track.duration) * track.sampleRate)
-            try? startStreaming(atFrame: min(frame, max(track.frames - 1, 0)))
-            if wasPlaying { try? player.playAudio() }
+            do {
+                try startStreaming(atFrame: min(frame, max(track.frames - 1, 0)))
+                if wasPlaying { try player.playAudio() }
+            } catch {
+                streamStopped(generation, by: error)
+            }
             return
         }
         guard let file else { return }
@@ -220,8 +285,10 @@ public final class PlaybackEngine {
         guard state != .idle,
               let nodeTime = player.lastRenderTime, nodeTime.isSampleTimeValid,
               let playerTime = player.playerTime(forNodeTime: nodeTime)
-        else { return min(Double(startFrame) / rate, track.duration) }
-        return min(Double(startFrame + max(playerTime.sampleTime, 0)) / rate, track.duration)
+        else { return lastPosition ?? min(Double(startFrame) / rate, track.duration) }
+        let position = min(Double(startFrame + max(playerTime.sampleTime, 0)) / rate, track.duration)
+        lastPosition = position
+        return position
     }
 
     /// Built outside the actor: the tap runs on a realtime audio queue, and a closure created in a
@@ -256,6 +323,7 @@ public final class PlaybackEngine {
         let token = generation
         player.stop()
         startFrame = frame
+        lastPosition = nil
         isScheduled = false
         let remaining = AVAudioFrameCount(max(file.length - frame, 0))
         guard remaining > 0 else { return }
@@ -276,7 +344,8 @@ public final class PlaybackEngine {
     }
 
     /// Device rate or route changed: rebuild the graph and continue from where we were.
-    private func handleConfigurationChange() {
+    func handleConfigurationChange() {
+        if isStreaming { rebuildStream(); return }
         guard let file else { return }
         let resumeAt = currentTime
         let wasPlaying = state == .playing
@@ -289,6 +358,25 @@ public final class PlaybackEngine {
             try? player.playAudio()
         } else {
             startFrame = AVAudioFramePosition(resumeAt * file.processingFormat.sampleRate)
+        }
+    }
+
+    private func rebuildStream() {
+        guard let source = streamSource, let track, state != .idle else { return }
+        let resumeAt = AVAudioFramePosition(currentTime * track.sampleRate)
+        let wasPlaying = state == .playing
+        streamTask?.cancel()
+        generation += 1
+        player.stop()
+        do {
+            engine.disconnectNodeOutput(player)
+            try engine.connectNode(player, to: engine.mainMixerNode, format: try source.makeDecoder().outputFormat)
+            engine.prepare()
+            if wasPlaying { try engine.start() }
+            try startStreaming(atFrame: min(resumeAt, max(track.frames - 1, 0)))
+            if wasPlaying { try player.playAudio() }
+        } catch {
+            streamStopped(generation, by: error)
         }
     }
 }
