@@ -38,16 +38,16 @@ public struct HistoryEntry: Codable, Sendable, Identifiable, Equatable {
 }
 
 public actor HistoryStore {
-    private let fileURL: URL
+    /// Set when the saved history couldn't be fully read, so the app can say so.
+    public let loadIssue: JSONFileIssue?
+    private let file: JSONFile
     private let limit: Int
     private var entries: [HistoryEntry]
 
     public init(fileURL: URL, limit: Int = 5000) {
-        self.fileURL = fileURL
+        file = JSONFile(url: fileURL, iso8601Dates: true)
         self.limit = limit
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        entries = (try? decoder.decode([HistoryEntry].self, from: Data(contentsOf: fileURL))) ?? []
+        (entries, loadIssue) = file.loadArray(of: HistoryEntry.self)
     }
 
     public func all() -> [HistoryEntry] { entries }
@@ -66,9 +66,7 @@ public actor HistoryStore {
     }
 
     private func persist() {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? encoder.encode(entries).write(to: fileURL, options: .atomic)
+        guard loadIssue != .unreadable else { return }
+        file.save(entries)
     }
 }

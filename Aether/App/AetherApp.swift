@@ -8,7 +8,7 @@ struct AetherApp: App {
     var body: some Scene {
         // Single library window, like Music: Harvester's queue and Cosmos' index are app-wide singletons,
         // so additional windows would only mirror the same state.
-        Window("Aether", id: "main") {
+        Window("Æther", id: "main") {
             RootView()
                 .environment(model)
                 .environment(model.preferences)

@@ -11,6 +11,20 @@ struct CosmosBrowserView: View {
 
     var body: some View {
         @Bindable var store = store
+        ScrollViewReader { proxy in
+            table
+                .task(id: store.revealRequest) {
+                    guard let id = store.revealRequest else { return }
+                    // A just-opened table has no rows to scroll to until it has laid out.
+                    guard (try? await Task.sleep(for: .milliseconds(150))) != nil else { return }
+                    proxy.scrollTo(id, anchor: .center)
+                    store.revealRequest = nil
+                }
+        }
+    }
+
+    @ViewBuilder private var table: some View {
+        @Bindable var store = store
         Table(of: Cosmos.LibraryItem.self, selection: $store.selection, sortOrder: $store.sortOrder) {
             TableColumn("Artist", value: \.displayArtist) { Text($0.displayArtist).lineLimit(1) }
                 .width(min: 120, ideal: 180)
@@ -50,10 +64,14 @@ struct CosmosBrowserView: View {
         }
         .contextMenu(forSelectionType: String.self) { ids in
             let items = store.visible.filter { ids.contains($0.id) }
+            Button("Get Info") { store.infoTarget = InfoTarget(ids: items.map(\.id)) }
+                .disabled(items.count != 1)
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(items.map(store.url(for:))) }
             MoveToMenu(items: items)
             Button("Rename from Tags…") { Task { store.renamePlan = await store.plannedRenames(for: items) } }
             Button("Verify Integrity") { Task { _ = await store.verify(items) } }
+                .disabled(!items.contains { $0.format.codec == .flac })
+            Button("Convert to ALAC…") { store.convertTarget = ConvertTarget(ids: items.map(\.id)) }
                 .disabled(!items.contains { $0.format.codec == .flac })
             Divider()
             Button("Move to Trash", role: .destructive) { Task { await store.trash(items, undoManager: undoManager) } }
@@ -66,6 +84,8 @@ struct CosmosBrowserView: View {
         .sheet(item: Binding(get: { store.renamePlan.map(IdentifiedPlan.init) }, set: { store.renamePlan = $0?.moves })) {
             RenamePreviewSheet(plan: $0.moves)
         }
+        .sheet(item: $store.infoTarget) { GetInfoSheet(ids: $0.ids) }
+        .sheet(item: $store.convertTarget) { ConvertSheet(ids: $0.ids) }
         .safeAreaInset(edge: .top, spacing: 0) {
             if store.scope != .cosmosInbox {
                 Label("Moving files already imported into rekordbox breaks their paths. Sort before importing.",

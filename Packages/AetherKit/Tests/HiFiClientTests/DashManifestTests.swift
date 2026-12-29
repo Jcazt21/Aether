@@ -44,4 +44,45 @@ import Testing
             try DashManifest.parse(Data(#"<MPD><Period><AdaptationSet><Representation id="x" codecs="flac" audioSamplingRate="44100"/></AdaptationSet></Period></MPD>"#.utf8))
         }
     }
+
+    // MARK: segmentLocation(forFrame:)
+
+    private static func manifest(durations: [Int], timescale: Int = 44_100, sampleRate: Int = 44_100) -> DashManifest {
+        DashManifest(representationID: "x", codecs: "flac", sampleRate: sampleRate, channels: 2, bandwidth: nil,
+                     timescale: timescale, initializationURL: URL(string: "https://cdn.example/i")!,
+                     mediaTemplate: "https://cdn.example/$Number$", startNumber: 1,
+                     segmentDurations: durations, presentationDuration: nil)
+    }
+
+    @Test func segmentLocationAtZero() {
+        let loc = Self.manifest(durations: [100, 100, 50]).segmentLocation(forFrame: 0)
+        #expect(loc.index == 0)
+        #expect(loc.startFrame == 0)
+    }
+
+    @Test func segmentLocationOnABoundaryPicksTheNextSegment() {
+        let loc = Self.manifest(durations: [100, 100, 50]).segmentLocation(forFrame: 100)
+        #expect(loc.index == 1)
+        #expect(loc.startFrame == 100)
+    }
+
+    @Test func segmentLocationInsideASegmentReturnsItsStart() {
+        let loc = Self.manifest(durations: [100, 100, 50]).segmentLocation(forFrame: 230)
+        #expect(loc.index == 2)
+        #expect(loc.startFrame == 200)
+    }
+
+    @Test func segmentLocationPastTheEndClampsToTheLastSegment() {
+        let loc = Self.manifest(durations: [100, 100, 50]).segmentLocation(forFrame: 9_999)
+        #expect(loc.index == 2)
+        #expect(loc.startFrame == 200)
+    }
+
+    @Test func segmentLocationRescalesTimescaleToSampleRate() {
+        // 1 timeline unit = 2 frames (timescale 22 050 vs 44 100 Hz).
+        let m = Self.manifest(durations: [100, 100], timescale: 22_050, sampleRate: 44_100)
+        let loc = m.segmentLocation(forFrame: 250)
+        #expect(loc.index == 1)
+        #expect(loc.startFrame == 200)
+    }
 }

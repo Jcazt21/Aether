@@ -10,7 +10,17 @@ struct SidebarView: View {
     var body: some View {
         List(selection: Binding<Route?>(get: { route }, set: { if let new = $0 { route = new } })) {
             Section("Hermes") {
-                Label("Search", systemImage: "magnifyingglass").tag(Route.harvesterSearch)
+                Label("Search", systemImage: "magnifyingglass")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    // Simultaneous, so the list still selects the row on the first click.
+                    .simultaneousGesture(TapGesture(count: 2).onEnded {
+                        route = .harvesterSearch
+                        harvester.resetSearch()
+                    })
+                    .help("Double-click to clear the search")
+                    .accessibilityAction(named: "Clear Search") { harvester.resetSearch() }
+                    .tag(Route.harvesterSearch)
                 Label("Queue", systemImage: "arrow.down.circle")
                     .badge(harvester.activeCount)
                     .tag(Route.harvesterQueue)
@@ -44,21 +54,12 @@ struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Text("Pre-alpha v1")
+            Text("Alpha 1.0")
                 .font(.caption)
                 .foregroundStyle(.tertiary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Tokens.Space.m)
                 .padding(.vertical, Tokens.Space.s)
-        }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            Image("AetherLockup")
-                .resizable()
-                .scaledToFit()
-                .frame(height: 28)
-                .padding(.horizontal, Tokens.Space.m)
-                .padding(.bottom, Tokens.Space.s)
-                .accessibilityLabel("Aether")
         }
     }
 

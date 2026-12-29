@@ -19,6 +19,7 @@ struct SettingsView: View {
 private struct GeneralSettings: View {
     @Environment(Preferences.self) private var preferences
     @State private var isPickingMaster = false
+    @State private var isPickingALAC = false
 
     var body: some View {
         @Bindable var preferences = preferences
@@ -31,8 +32,22 @@ private struct GeneralSettings: View {
                     }
                 }
                 TextField("Inbox Folder", text: $preferences.inboxFolderName)
+                LabeledContent("ALAC Folder") {
+                    HStack {
+                        Readout(preferences.alacFolder.path(percentEncoded: false), tone: .primary)
+                        Button("Choose…") { isPickingALAC = true }
+                        Button("Reset") { preferences.alacFolderOverride = nil }
+                            .disabled(preferences.alacFolderOverride == nil)
+                    }
+                }
+                if !isInsideMaster {
+                    Text("Files outside the Master folder won't appear in Cosmos.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
             } header: {
                 SectionLabel("Library")
+            } footer: {
+                Text("Converted ALAC files are always saved here.")
             }
             Section {
                 TextField("hifi-api URL", value: $preferences.hifiBaseURL, format: .url)
@@ -45,6 +60,15 @@ private struct GeneralSettings: View {
         .fileImporter(isPresented: $isPickingMaster, allowedContentTypes: [.folder]) { result in
             if case .success(let url) = result { preferences.masterFolder = url }
         }
+        .fileImporter(isPresented: $isPickingALAC, allowedContentTypes: [.folder]) { result in
+            if case .success(let url) = result { preferences.alacFolderOverride = url }
+        }
+    }
+
+    private var isInsideMaster: Bool {
+        let master = preferences.masterFolder.standardizedFileURL.pathComponents
+        let alac = preferences.alacFolder.standardizedFileURL.pathComponents
+        return alac.count >= master.count && Array(alac.prefix(master.count)) == master
     }
 }
 
@@ -107,7 +131,7 @@ private struct CoreSettings: View {
         Form {
             Section {
                 Toggle("Bit-perfect: match the DAC sample rate to each track", isOn: $preferences.bitPerfect)
-                Text("Aether restores the original sample rate on quit. Volume is controlled by the system or the DAC.")
+                Text("Æther restores the original sample rate on quit. Volume is controlled by the system or the DAC.")
                     .font(.callout).foregroundStyle(.secondary)
             } header: { SectionLabel("Output") }
         }

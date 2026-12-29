@@ -1,7 +1,9 @@
 import AppKit
+import Convert
 import Cosmos
 import FlacKit
 import Foundation
+import OSLog
 import TagKit
 
 extension CosmosStore {
@@ -11,8 +13,13 @@ extension CosmosStore {
 
     func moveURLs(_ urls: [URL], toFolder folder: String, undoManager: UndoManager?) async {
         let target = root.appending(path: folder, directoryHint: .isDirectory)
-        guard let moves = try? await Task.detached(operation: { try Organizer.move(urls, to: target) }).value, !moves.isEmpty else { return }
-        await record(moves, reason: "move", actionName: "Move to \(folder)", undoManager: undoManager)
+        do {
+            let moves = try await Task.detached { try Organizer.move(urls, to: target) }.value
+            guard !moves.isEmpty else { return }
+            await record(moves, reason: "move", actionName: "Move to \(folder)", undoManager: undoManager)
+        } catch {
+            await report(error, title: "Couldn't move to \(folder)", reason: "move")
+        }
     }
 
     func plannedRenames(for items: [LibraryItem]) async -> [FileMove] {
@@ -22,18 +29,27 @@ extension CosmosStore {
     }
 
     func applyRenames(_ moves: [FileMove], undoManager: UndoManager?) async {
-        guard let applied = try? await Task.detached(operation: { try Organizer.apply(moves) }).value else { return }
-        await record(applied, reason: "rename", actionName: "Rename from Tags", undoManager: undoManager)
+        do {
+            let applied = try await Task.detached { try Organizer.apply(moves) }.value
+            await record(applied, reason: "rename", actionName: "Rename from Tags", undoManager: undoManager)
+        } catch {
+            await report(error, title: "Couldn't rename", reason: "rename")
+        }
     }
 
     func trash(_ items: [LibraryItem], undoManager: UndoManager?) async {
         var moves: [FileMove] = []
+        var failed: [URL] = []
         for url in items.map(url(for:)) {
-            var resulting: NSURL?
-            if (try? FileManager.default.trashItem(at: url, resultingItemURL: &resulting)) != nil, let trashed = resulting as URL? {
-                moves.append(FileMove(from: url, to: trashed))
+            do {
+                var resulting: NSURL?
+                try FileManager.default.trashItem(at: url, resultingItemURL: &resulting)
+                if let trashed = resulting as URL? { moves.append(FileMove(from: url, to: trashed)) }
+            } catch {
+                failed.append(url)
             }
         }
+        if !failed.isEmpty { notice = Notice(title: "Couldn't move to Trash", message: Self.fileList(failed)) }
         guard !moves.isEmpty else { return }
         await record(moves, reason: "trash", actionName: "Move to Trash", undoManager: undoManager)
     }
@@ -44,20 +60,47 @@ extension CosmosStore {
         verifying.formUnion(flacs.map(\.id))
         defer { verifying.subtract(flacs.map(\.id)) }
         var reports: [String: IntegrityReport] = [:]
+        var unstamped: [URL] = []
         for item in flacs {
             let url = url(for: item)
-            let report = await Task.detached(priority: .userInitiated) { () -> IntegrityReport? in
-                guard let report = try? IntegrityVerifier.verify(flacAt: url) else { return nil }
-                if report.verdict == .verified, let tags = try? FlacTags.read(url).tags {
-                    try? FlacTags.write(tags, to: url, extraFields: [
+            let (report, stamped) = await Task.detached(priority: .userInitiated) { () -> (IntegrityReport?, Bool) in
+                guard let report = try? IntegrityVerifier.verify(flacAt: url) else { return (nil, true) }
+                guard report.verdict == .verified else { return (report, true) }
+                do {
+                    try FlacTags.write(try FlacTags.read(url).tags, to: url, extraFields: [
                         IntegrityVerifier.verifiedFieldKey: IntegrityVerifier.verifiedFieldValue(report, at: .now)])
+                    return (report, true)
+                } catch {
+                    return (report, false)
                 }
-                return report
             }.value
             reports[item.id] = report
+            if !stamped { unstamped.append(url) }
         }
+        if !unstamped.isEmpty { notice = Notice(title: "Verified, but the stamp couldn't be saved", message: Self.fileList(unstamped)) }
         await rescan()
         return reports
+    }
+
+    /// Converts FLACs to ALAC into the ALAC folder; the originals stay put. Undo sends the new files to the Trash.
+    func convert(_ jobs: [ConversionJob], undoManager: UndoManager?,
+                 progress: @escaping @Sendable (_ index: Int, _ fraction: Double) -> Void) async -> ConversionBatch.Result {
+        let result = await ConversionBatch.run(jobs, with: AlacConverter(), progress: progress)
+        let created = result.converted.map(\.destination)
+        if !created.isEmpty {
+            undoManager?.registerUndo(withTarget: self) { store in Task { @MainActor in await store.trashConverted(created) } }
+            undoManager?.setActionName(created.count == 1 ? "Convert to ALAC" : "Convert \(created.count) Tracks to ALAC")
+        }
+        await rescan()
+        return result
+    }
+
+    private func trashConverted(_ urls: [URL]) async {
+        let failed = urls.filter { url in
+            do { try FileManager.default.trashItem(at: url, resultingItemURL: nil); return false } catch { return true }
+        }
+        if !failed.isEmpty { notice = Notice(title: "Couldn't move to Trash", message: Self.fileList(failed)) }
+        await rescan()
     }
 
     private func record(_ moves: [FileMove], reason: String, actionName: String, undoManager: UndoManager?) async {
@@ -66,11 +109,28 @@ extension CosmosStore {
         undoManager?.registerUndo(withTarget: self) { store in
             Task { @MainActor in
                 let inverse = moves.map(\.inverse).reversed()
-                guard let undone = try? Organizer.apply(Array(inverse)) else { return }
-                await store.record(undone, reason: "undo-\(reason)", actionName: actionName, undoManager: undoManager)
+                do {
+                    let undone = try Organizer.apply(Array(inverse))
+                    await store.record(undone, reason: "undo-\(reason)", actionName: actionName, undoManager: undoManager)
+                } catch {
+                    await store.report(error, title: "Couldn't undo \(actionName)", reason: "undo-\(reason)")
+                }
             }
         }
         undoManager?.setActionName(actionName)
+        await rescan()
+    }
+
+    /// Says what failed. Files a failed batch couldn't put back are still journaled and followed.
+    private func report(_ error: any Error, title: String, reason: String) async {
+        Log.cosmos.error("\(reason, privacy: .public) failed: \(error, privacy: .private)")
+        if let partial = error as? PartialMoveError {
+            await journal.record(partial.stranded, reason: "partial-\(reason)")
+            onRelocated?(partial.stranded)
+            notice = Notice(title: title, message: "These files stayed in their new place:\n" + Self.fileList(partial.stranded.map(\.to)))
+        } else {
+            notice = Notice(title: title, message: error.localizedDescription)
+        }
         await rescan()
     }
 }

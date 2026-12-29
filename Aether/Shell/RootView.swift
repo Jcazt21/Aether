@@ -6,6 +6,8 @@ struct RootView: View {
 
     var body: some View {
         @Bindable var model = model
+        @Bindable var harvester = model.harvester
+        @Bindable var cosmos = model.cosmos
         NavigationSplitView {
             SidebarView(route: $model.route)
                 .navigationSplitViewColumnWidth(min: 200, ideal: 232, max: 300)
@@ -20,6 +22,8 @@ struct RootView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             TransportBar()
         }
+        .noticeAlert($harvester.notice)
+        .noticeAlert($cosmos.notice)
         .onKeyPress(.space) {
             // Toolbar text fields sit outside this view's responder chain, so check the first responder explicitly.
             if NSApp.keyWindow?.firstResponder is NSTextView { return .ignored }

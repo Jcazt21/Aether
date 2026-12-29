@@ -1,4 +1,5 @@
 @preconcurrency import AVFAudio
+import CoreAudio
 import FlacKit
 public import Foundation
 public import HiFiClient
@@ -28,6 +29,8 @@ public final class PlaybackEngine {
     public var bitPerfect = true
     public var onFinish: (() -> Void)?
     public var onStateChange: (() -> Void)?
+    /// A stream couldn't go on. Playback is paused where it stopped; `play()` tries again from there.
+    public var onStreamError: ((any Error) -> Void)?
     public let meter = MeterTap()
 
     private let engine = AVAudioEngine()
@@ -36,11 +39,19 @@ public final class PlaybackEngine {
     private var startFrame: AVAudioFramePosition = 0
     private var generation = 0
     private var isScheduled = false
-    private var originalDeviceRate: Double?
+    private let outputDevice: @MainActor () -> (any SampleRateDevice)?
+    /// Every device whose rate we changed, with the rate it had before.
+    private var originalRates: [AudioObjectID: (device: any SampleRateDevice, rate: Double)] = [:]
     private var isMetering = false
     private var configObserver: (any NSObjectProtocol)?
     private var streamTask: Task<Void, Never>?
     private var streamSource: StreamSource?
+    private let retrySleep: @Sendable (Duration) async throws -> Void
+    private var streamFailed = false
+    /// Last position read from the player. The render clock is gone once the engine stops.
+    private var lastPosition: Double?
+
+    public var isStreaming: Bool { file == nil && streamSource != nil }
 
     private struct StreamSource {
         let manifest: DashManifest
@@ -48,7 +59,10 @@ public final class PlaybackEngine {
         let fetch: @Sendable (URL) async throws -> [UInt8]
     }
 
-    public init() {
+    public init(outputDevice: @escaping @MainActor () -> (any SampleRateDevice)? = { OutputDevice.defaultOutput() },
+                retrySleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+        self.outputDevice = outputDevice
+        self.retrySleep = retrySleep
         engine.attach(player)
         configObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
@@ -56,8 +70,11 @@ public final class PlaybackEngine {
         }
     }
 
-    public var deviceSampleRate: Double { OutputDevice.defaultOutput()?.nominalSampleRate ?? 0 }
-    public var deviceName: String { OutputDevice.defaultOutput()?.name ?? "" }
+    public var deviceSampleRate: Double { outputDevice()?.nominalSampleRate ?? 0 }
+    public var deviceName: String { outputDevice()?.name ?? "" }
+    public var outputInfo: OutputInfo { outputDevice()?.info ?? .unknown }
+    /// Engine-side unity gain: mixer and player volumes untouched.
+    public var isUnityGain: Bool { engine.mainMixerNode.outputVolume == 1 && player.volume == 1 }
 
     public var isBitPerfect: Bool {
         guard let track else { return false }
@@ -76,10 +93,10 @@ public final class PlaybackEngine {
         track = loaded
 
         engine.stop()
-        if bitPerfect, let device = OutputDevice.defaultOutput() {
+        if bitPerfect, let device = outputDevice() {
             let target = device.bestRate(for: format.sampleRate)
             if device.nominalSampleRate != target {
-                if originalDeviceRate == nil { originalDeviceRate = device.nominalSampleRate }
+                if originalRates[device.id] == nil { originalRates[device.id] = (device, device.nominalSampleRate) }
                 do { try device.setNominalSampleRate(target) } catch { Self.log.error("rate switch failed: \(String(describing: error))") }
             }
         }
@@ -94,9 +111,14 @@ public final class PlaybackEngine {
     }
 
     public func play() throws {
-        guard file != nil, state != .playing else { return }
+        guard file != nil || streamSource != nil, state != .playing else { return }
         if !engine.isRunning { try engine.start() }
-        if !isScheduled { schedule(from: startFrame) }
+        if isStreaming {
+            // A finished or failed stream has nothing queued: fetch again from where it stopped.
+            if streamFailed || state == .idle { try startStreaming(atFrame: startFrame) }
+        } else if !isScheduled {
+            schedule(from: startFrame)
+        }
         try player.playAudio()
         state = .playing
     }
@@ -116,11 +138,13 @@ public final class PlaybackEngine {
         if isScheduled || state == .playing || streamSource != nil { player.stop() }
         isScheduled = false
         startFrame = 0
+        lastPosition = nil
+        streamFailed = false
         if state != .idle { state = file == nil ? .idle : .paused }
     }
 
     /// Streams DASH: fetch → decode → schedule, keeping ≤ 3 segments queued in the player node.
-    public func loadStream(manifest: DashManifest, initSegment: [UInt8], bitDepth: Int?,
+    public func loadStream(manifest: DashManifest, initSegment: [UInt8], bitDepth: Int?, startFrame: Int64 = 0,
                            fetch: @escaping @Sendable (URL) async throws -> [UInt8]) async throws -> LoadedTrack {
         stop()
         streamTask?.cancel()
@@ -140,7 +164,7 @@ public final class PlaybackEngine {
                                  channels: Int(format.channelCount), bitDepth: bitDepth, frames: Int64(manifest.totalSamples))
         track = loaded
         streamSource = StreamSource(manifest: manifest, makeDecoder: makeDecoder, fetch: fetch)
-        try startStreaming(atFrame: 0)
+        try startStreaming(atFrame: min(max(startFrame, 0), max(loaded.frames - 1, 0)))
         try player.playAudio()
         state = .playing
         return loaded
@@ -153,35 +177,70 @@ public final class PlaybackEngine {
         let manifest = source.manifest
         let decoder = try source.makeDecoder()
         let fetch = source.fetch
-        let scale = manifest.timescale == manifest.sampleRate ? 1.0 : Double(manifest.sampleRate) / Double(manifest.timescale)
-        var index = 0
-        var segmentStart: Int64 = 0
-        for duration in manifest.segmentDurations {
-            let frames = Int64(Double(duration) * scale)
-            if segmentStart + frames > frame { break }
-            segmentStart += frames
-            index += 1
-        }
-        index = min(index, max(manifest.segmentCount - 1, 0))
+        let (index, segmentStart) = manifest.segmentLocation(forFrame: frame)
         let skip = AVAudioFrameCount(max(min(frame - segmentStart, track.frames), 0))
         startFrame = segmentStart + Int64(skip)
+        lastPosition = nil
+        streamFailed = false
         generation += 1
         let token = generation
         let inFlight = InFlightCounter()
         let numbers = Array(manifest.segmentNumbers).dropFirst(index)
+        let retrySleep = retrySleep
         streamTask = Task { [weak self] in
+            /// Sleeps in small steps until `ready`, keeping the last known position fresh. Throws when cancelled.
+            @MainActor func wait(until ready: () -> Bool) async throws {
+                while !ready() {
+                    _ = self?.currentTime
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+            }
             var trim = skip
-            for number in numbers {
-                while inFlight.value >= 3 { try? await Task.sleep(for: .milliseconds(100)) }
-                guard !Task.isCancelled, let bytes = try? await fetch(manifest.mediaURL(number: number)),
-                      let decoded = try? decoder.decode(segment: bytes), let self, self.generation == token else { return }
-                let pcm = trim > 0 ? Self.dropping(trim, from: decoded) : decoded
-                trim = 0
-                guard let pcm else { continue }
-                inFlight.increment()
-                self.player.scheduleBuffer(pcm, completionCallbackType: .dataPlayedBack) { _ in inFlight.decrement() }
+            do {
+                for number in numbers {
+                    try await wait { inFlight.value < 3 }
+                    let bytes = try await withReconnect(maxAttempts: 4, sleep: retrySleep) {
+                        try await fetch(manifest.mediaURL(number: number))
+                    }
+                    let decoded = try decoder.decode(segment: bytes)
+                    guard let self, self.generation == token else { return }
+                    let pcm = trim > 0 ? Self.dropping(trim, from: decoded) : decoded
+                    trim = 0
+                    guard let pcm else { continue }
+                    inFlight.increment()
+                    self.player.scheduleBuffer(pcm, completionCallbackType: .dataPlayedBack) { _ in inFlight.decrement() }
+                }
+                try await wait { inFlight.value == 0 }
+                self?.streamFinished(token)
+            } catch {
+                guard !Task.isCancelled else { return }
+                // Let what is already queued play out before reporting.
+                do { try await wait { inFlight.value == 0 } } catch { return }
+                self?.streamStopped(token, by: error)
             }
         }
+    }
+
+    private func streamFinished(_ token: Int) {
+        guard token == generation else { return }
+        player.stop()
+        startFrame = 0
+        lastPosition = nil
+        state = .idle
+        onFinish?()
+    }
+
+    private func streamStopped(_ token: Int, by error: any Error) {
+        guard token == generation, let track else { return }
+        Self.log.error("stream failed: \(error, privacy: .private)")
+        let position = AVAudioFramePosition(currentTime * track.sampleRate)
+        generation += 1
+        player.stop()
+        startFrame = position
+        lastPosition = nil
+        streamFailed = true
+        state = .paused
+        onStreamError?(error)
     }
 
     private static func dropping(_ frames: AVAudioFrameCount, from buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
@@ -204,8 +263,13 @@ public final class PlaybackEngine {
             streamTask?.cancel()
             player.stop()
             let frame = Int64(min(max(seconds, 0), track.duration) * track.sampleRate)
-            try? startStreaming(atFrame: min(frame, max(track.frames - 1, 0)))
-            if wasPlaying { try? player.playAudio() }
+            do {
+                try startStreaming(atFrame: min(frame, max(track.frames - 1, 0)))
+                if state == .idle { state = .paused }
+                if wasPlaying { try player.playAudio() }
+            } catch {
+                streamStopped(generation, by: error)
+            }
             return
         }
         guard let file else { return }
@@ -222,8 +286,10 @@ public final class PlaybackEngine {
         guard state != .idle,
               let nodeTime = player.lastRenderTime, nodeTime.isSampleTimeValid,
               let playerTime = player.playerTime(forNodeTime: nodeTime)
-        else { return min(Double(startFrame) / rate, track.duration) }
-        return min(Double(startFrame + max(playerTime.sampleTime, 0)) / rate, track.duration)
+        else { return lastPosition ?? min(Double(startFrame) / rate, track.duration) }
+        let position = min(Double(startFrame + max(playerTime.sampleTime, 0)) / rate, track.duration)
+        lastPosition = position
+        return position
     }
 
     /// Built outside the actor: the tap runs on a realtime audio queue, and a closure created in a
@@ -245,9 +311,10 @@ public final class PlaybackEngine {
     }
 
     public func restoreDeviceRate() {
-        guard let original = originalDeviceRate, let device = OutputDevice.defaultOutput() else { return }
-        try? device.setNominalSampleRate(original)
-        originalDeviceRate = nil
+        for (device, rate) in originalRates.values {
+            do { try device.setNominalSampleRate(rate) } catch { Self.log.error("rate restore failed: \(String(describing: error))") }
+        }
+        originalRates = [:]
     }
 
     /// Every (re)schedule bumps `generation`; completions from older generations (seek/stop) are ignored.
@@ -257,6 +324,7 @@ public final class PlaybackEngine {
         let token = generation
         player.stop()
         startFrame = frame
+        lastPosition = nil
         isScheduled = false
         let remaining = AVAudioFrameCount(max(file.length - frame, 0))
         guard remaining > 0 else { return }
@@ -277,19 +345,44 @@ public final class PlaybackEngine {
     }
 
     /// Device rate or route changed: rebuild the graph and continue from where we were.
-    private func handleConfigurationChange() {
+    func handleConfigurationChange() {
+        if isStreaming { rebuildStream(); return }
         guard let file else { return }
         let resumeAt = currentTime
         let wasPlaying = state == .playing
         engine.disconnectNodeOutput(player)
-        try? engine.connectNode(player, to: engine.mainMixerNode, format: file.processingFormat)
-        engine.prepare()
-        if wasPlaying {
-            try? engine.start()
-            seek(to: resumeAt)
-            try? player.playAudio()
-        } else {
-            startFrame = AVAudioFramePosition(resumeAt * file.processingFormat.sampleRate)
+        do {
+            try engine.connectNode(player, to: engine.mainMixerNode, format: file.processingFormat)
+            engine.prepare()
+            if wasPlaying {
+                try engine.start()
+                seek(to: resumeAt)
+                try player.playAudio()
+            } else {
+                startFrame = AVAudioFramePosition(resumeAt * file.processingFormat.sampleRate)
+            }
+        } catch {
+            Self.log.error("rebuild after device change failed: \(error, privacy: .private)")
+            state = .paused
+        }
+    }
+
+    private func rebuildStream() {
+        guard let source = streamSource, let track, state != .idle else { return }
+        let resumeAt = AVAudioFramePosition(currentTime * track.sampleRate)
+        let wasPlaying = state == .playing
+        streamTask?.cancel()
+        generation += 1
+        player.stop()
+        do {
+            engine.disconnectNodeOutput(player)
+            try engine.connectNode(player, to: engine.mainMixerNode, format: try source.makeDecoder().outputFormat)
+            engine.prepare()
+            if wasPlaying { try engine.start() }
+            try startStreaming(atFrame: min(resumeAt, max(track.frames - 1, 0)))
+            if wasPlaying { try player.playAudio() }
+        } catch {
+            streamStopped(generation, by: error)
         }
     }
 }

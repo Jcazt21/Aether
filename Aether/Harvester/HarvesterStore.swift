@@ -3,17 +3,9 @@ import Cosmos
 import Foundation
 import Harvester
 import HiFiClient
+import OSLog
 import Observation
 import UserNotifications
-
-struct PlaylistImport: Equatable {
-    var name: String
-    var total: Int
-    var processed = 0
-    var unmatched: [String] = []
-    var isDone: Bool { processed >= total }
-    var matched: Int { processed - unmatched.count }
-}
 
 enum SearchScope: String, CaseIterable {
     case tracks, albums
@@ -25,14 +17,30 @@ enum SearchScope: String, CaseIterable {
 final class HarvesterStore {
     private(set) var jobs: [JobModel] = []
     private(set) var history: [HistoryEntry] = []
-    var searchQuery = ""
-    var searchScope: SearchScope = .tracks
+    var searchQuery = "" {
+        // A playlist link isn't saved: restoring it would run the import again.
+        didSet { preferences.lastSearch = SpotifyImport.playlistID(from: searchQuery) == nil ? searchQuery : "" }
+    }
+    var searchScope: SearchScope = .tracks { didSet { preferences.lastSearchScope = searchScope.rawValue } }
     private(set) var trackResults: [TidalTrack] = []
     private(set) var albumResults: [TidalAlbum] = []
     private(set) var isSearching = false
     private(set) var searchError: String?
     private(set) var playlistImport: PlaylistImport?
     var selectedTrackIDs: Set<Int> = []
+    /// Bumped by `resetSearch()` so the search screen can also close whatever it has open.
+    private(set) var searchResets = 0
+    /// Bumped when something asks for the cursor in the search field (⌘F).
+    private(set) var focusRequests = 0
+    var albumToOpen: TidalAlbum?
+
+    func requestSearchFocus() { focusRequests += 1 }
+
+    /// Called when the user acts on a search (Return, preview, download), not on every keystroke.
+    func rememberSearch() {
+        let updated = RecentSearches.adding(searchQuery, to: preferences.recentSearches)
+        if updated != preferences.recentSearches { preferences.recentSearches = updated }
+    }
     var destination: URL
     private(set) var destinationFolders: [URL] = []
     var masterLookup: MasterLookup = .empty
@@ -44,6 +52,9 @@ final class HarvesterStore {
         masterLookup = lookup
     }
     var pendingDuplicates: [TidalTrack]?
+    var notice: Notice?
+    @ObservationIgnored private var queueIssue: JSONFileIssue?
+    private var queueFile: JSONFile { JSONFile(url: paths.queue) }
 
     private(set) var activeCount = 0
     private(set) var failedCount = 0
@@ -66,18 +77,23 @@ final class HarvesterStore {
     @ObservationIgnored private let preferences: Preferences
     @ObservationIgnored private var client: HiFiClient
     @ObservationIgnored private let engine: HarvestEngine
-    @ObservationIgnored private let historyStore = HistoryStore(fileURL: AppPaths.history)
+    @ObservationIgnored private let paths: AppPaths
+    @ObservationIgnored private let historyStore: HistoryStore
     @ObservationIgnored private var jobsByID: [UUID: JobModel] = [:]
     @ObservationIgnored private var activity: (any NSObjectProtocol)?
     @ObservationIgnored private var batchVerified = 0
     @ObservationIgnored private var batchFailed = 0
 
-    init(preferences: Preferences) {
+    init(preferences: Preferences, paths: AppPaths = .standard) {
         self.preferences = preferences
+        self.paths = paths
+        historyStore = HistoryStore(fileURL: paths.history)
         destination = preferences.inboxFolder
+        searchQuery = preferences.lastSearch
+        searchScope = SearchScope(rawValue: preferences.lastSearchScope) ?? .tracks
         client = HiFiClient(baseURL: preferences.hifiBaseURL)
         engine = HarvestEngine(pipeline: Self.pipeline(client: client),
-                               checkpoints: CheckpointStore(fileURL: AppPaths.checkpoints),
+                               checkpoints: CheckpointStore(fileURL: paths.checkpoints),
                                maxConcurrent: preferences.maxConcurrentDownloads)
     }
 
@@ -92,14 +108,29 @@ final class HarvesterStore {
     // MARK: Lifecycle
 
     func start() async {
+        await restoreSavedState()
+        for await event in engine.events { await handle(event) }
+    }
+
+    func restoreSavedState() async {
         history = await historyStore.all()
+        if let issue = await historyStore.loadIssue { report(issue, what: "download history") }
         refreshDestinationFolders()
-        if let data = try? Data(contentsOf: AppPaths.queue),
-           let pending = try? JSONDecoder().decode([HarvestRequest].self, from: data), !pending.isEmpty {
+        let (pending, issue) = queueFile.loadArray(of: HarvestRequest.self)
+        queueIssue = issue
+        if let issue { report(issue, what: "download queue") }
+        if !pending.isEmpty {
             register(pending)
             await engine.enqueue(pending)
         }
-        for await event in engine.events { await handle(event) }
+    }
+
+    private func report(_ issue: JSONFileIssue, what: String) {
+        let message = switch issue {
+        case .damaged(let copy): "Part of your \(what) couldn't be read. The original was kept as “\(copy.lastPathComponent)” in Aether's Application Support folder."
+        case .unreadable: "Your \(what) couldn't be read. It was left untouched and won't be updated."
+        }
+        notice = Notice(title: "Problem reading your \(what)", message: message)
     }
 
     func applyPreferences() {
@@ -120,14 +151,58 @@ final class HarvesterStore {
         defer { isSearching = false }
         do {
             switch searchScope {
-            case .tracks: trackResults = try await client.searchTracks(query).items
-            case .albums: albumResults = try await client.searchAlbums(query).items
+            case .tracks:
+                let items = try await withReconnect(onFailure: showReconnecting) {
+                    let items = try await client.searchTracks(query).items
+                    guard items.isEmpty, let loose = SearchQuery.simplified(query) else { return items }
+                    return try await client.searchTracks(loose).items
+                }
+                try Task.checkCancellation()
+                trackResults = SearchRanker.rank(items, for: query)
+            case .albums:
+                let items = try await withReconnect(onFailure: showReconnecting) { try await client.searchAlbums(query).items }
+                try Task.checkCancellation()
+                albumResults = items
             }
             searchError = nil
         } catch is CancellationError {
+        } catch let error as URLError where error.code == .cancelled {
         } catch {
             searchError = HarvestEngine.message(for: error)
         }
+    }
+
+    /// Back to a blank search. Playback, downloads and the Tracks/Albums choice stay as they are.
+    func resetSearch() {
+        searchQuery = ""
+        trackResults = []
+        albumResults = []
+        selectedTrackIDs = []
+        playlistImport = nil
+        searchError = nil
+        searchResets += 1
+    }
+
+    /// A search by name: there is no artist catalogue to browse, so namesakes can show up.
+    func searchArtist(of track: TidalTrack) {
+        resetSearch()
+        searchScope = .tracks
+        searchQuery = track.primaryArtistName
+        rememberSearch()
+    }
+
+    /// Fetches the album so the search screen can push it.
+    func openAlbum(id: Int) async {
+        do {
+            albumToOpen = try await client.album(id: id).album
+        } catch {
+            Log.harvester.error("album open failed: \(error, privacy: .private)")
+            notice = Notice(title: "Couldn't open the album", message: HarvestEngine.message(for: error))
+        }
+    }
+
+    private func showReconnecting(_ error: any Error) {
+        searchError = "\(HarvestEngine.message(for: error)) · Reconnecting…"
     }
 
     /// Spotify playlist link → the same results list as a search: every track found on Tidal, in playlist order, pre-selected.
@@ -139,48 +214,55 @@ final class HarvesterStore {
         defer { isSearching = false }
         do {
             let playlist = try await SpotifyImport.fetch(id: id)
-            var state = PlaylistImport(name: playlist.name, total: playlist.tracks.count)
-            playlistImport = state
+            playlistImport = PlaylistImport(name: playlist.name, total: playlist.tracks.count)
             searchError = nil
             let client = client
-            var found: [Int: TidalTrack] = [:]
-            await withTaskGroup(of: (Int, TidalTrack?).self) { group in
-                var next = 0
-                func addNext() {
-                    guard next < playlist.tracks.count else { return }
-                    let index = next, wanted = playlist.tracks[index]
-                    next += 1
-                    group.addTask {
-                        let first = wanted.artists.split(separator: ",").first.map(String.init) ?? wanted.artists
-                        let items = (try? await client.searchTracks("\(first) \(wanted.title)", limit: 10).items) ?? []
-                        return (index, TrackMatcher.best(for: wanted, in: items))
-                    }
-                }
-                for _ in 0..<4 { addNext() }
-                for await (index, track) in group {
-                    if Task.isCancelled { group.cancelAll(); break }
-                    let wanted = playlist.tracks[index]
-                    state.processed += 1
-                    if let track { found[index] = track } else { state.unmatched.append("\(wanted.artists) – \(wanted.title)") }
-                    playlistImport = state
-                    trackResults = found.keys.sorted().compactMap { found[$0] }
-                    addNext()
-                }
+            let result = try await PlaylistImporter.run(playlist, search: { query in
+                // Bounded: one track that always errors must not stall the whole import.
+                try await withReconnect(maxAttempts: 6) { try await client.searchTracks(query, limit: 10).items }
+            }) { progress in
+                playlistImport = progress
+                trackResults = progress.matches
             }
-            selectedTrackIDs = Set(trackResults.map(\.id))
+            selectedTrackIDs = result.confidentTrackIDs
         } catch is CancellationError {
-            playlistImport = nil
         } catch SpotifyError.unreadable {
             playlistImport = nil
-            searchError = "Couldn't read that playlist. It must be public."
+            searchError = "Couldn't read that playlist. Private playlists can't be imported; make it public and try again."
         } catch {
             playlistImport = nil
             searchError = "Couldn't connect to Spotify."
         }
     }
 
+    // MARK: Import review
+
+    func selectConfidentImports() {
+        guard let playlistImport else { return }
+        selectedTrackIDs = playlistImport.confidentTrackIDs
+    }
+
+    func deselectDownloadedImports() {
+        selectedTrackIDs = selectedTrackIDs.filter { id in
+            guard let track = trackResults.first(where: { $0.id == id }) else { return true }
+            if case .exact = masterMatch(for: track) { return false }
+            return true
+        }
+    }
+
+    /// Leaves the import and runs a normal search for a track Tidal didn't return.
+    func searchManually(_ row: ImportRow) {
+        playlistImport = nil
+        searchQuery = "\(row.source.artists.split(separator: ",").first.map(String.init) ?? row.source.artists) \(row.source.title)"
+    }
+
     func loadAlbum(_ album: TidalAlbum) async -> [TidalTrack] {
-        (try? await client.album(id: album.id).tracks) ?? []
+        do {
+            return try await withReconnect { try await client.album(id: album.id).tracks }
+        } catch {
+            Log.harvester.error("album load failed: \(error, privacy: .private)")
+            return []
+        }
     }
 
     // MARK: Queue
@@ -191,6 +273,7 @@ final class HarvesterStore {
 
     /// Fresh tracks start immediately; exact matches wait for an explicit decision (no silent re-downloads).
     func requestEnqueue(_ tracks: [TidalTrack]) {
+        rememberSearch()
         var fresh: [TidalTrack] = []
         var duplicates: [TidalTrack] = []
         for track in tracks {
@@ -208,10 +291,18 @@ final class HarvesterStore {
     func relocate(_ moves: [FileMove]) async {
         for move in moves { await historyStore.relocate(from: move.from, to: move.to) }
         history = await historyStore.all()
-        if preferences.rekordboxXMLEnabled {
-            let entries = history
-            let url = preferences.rekordboxXMLURL
-            await Task.detached(priority: .utility) { try? RekordboxXML.write(entries: entries, to: url) }.value
+        await exportRekordbox()
+    }
+
+    private func exportRekordbox() async {
+        guard preferences.rekordboxXMLEnabled else { return }
+        let entries = history
+        let url = preferences.rekordboxXMLURL
+        do {
+            try await Task.detached(priority: .utility) { try RekordboxXML.write(entries: entries, to: url) }.value
+        } catch {
+            Log.harvester.error("rekordbox export failed: \(error, privacy: .private)")
+            notice = Notice(title: "Couldn't update the rekordbox XML", message: error.localizedDescription)
         }
     }
 
@@ -275,11 +366,7 @@ final class HarvesterStore {
             let entry = HistoryEntry(request: job.request, result: result)
             await historyStore.append(entry)
             history.insert(entry, at: 0)
-            if preferences.rekordboxXMLEnabled {
-                let entries = history
-                let url = preferences.rekordboxXMLURL
-                Task.detached(priority: .utility) { try? RekordboxXML.write(entries: entries, to: url) }
-            }
+            await exportRekordbox()
         }
         if case .failed = event.phase { batchFailed += 1 }
         if event.phase.isTerminal || event.phase == .queued { await persistQueueAndActivity() }
@@ -287,7 +374,7 @@ final class HarvesterStore {
 
     private func persistQueueAndActivity() async {
         let pending = await engine.pendingRequests
-        try? JSONEncoder().encode(pending).write(to: AppPaths.queue, options: .atomic)
+        if queueIssue != .unreadable { queueFile.save(pending) }
 
         let active = activeCount
         NSApp.dockTile.badgeLabel = active > 0 ? "\(active)" : nil
