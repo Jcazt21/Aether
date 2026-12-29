@@ -6,33 +6,6 @@ import HiFiClient
 import Observation
 import UserNotifications
 
-enum ImportStatus: Equatable {
-    case confident, uncertain, missing
-}
-
-/// One source track from the playlist, in playlist order, with what Tidal offered for it.
-struct ImportRow: Equatable, Identifiable {
-    let id: Int
-    let source: SpotifyTrack
-    var match: TidalTrack?
-    var status: ImportStatus
-    var sourceLabel: String { "\(source.artists) – \(source.title)" }
-}
-
-struct PlaylistImport: Equatable {
-    var name: String
-    var total: Int
-    var rows: [ImportRow] = []
-    var processed: Int { rows.count }
-    var isDone: Bool { processed >= total }
-    var confident: Int { rows.filter { $0.status == .confident }.count }
-    var uncertain: Int { rows.filter { $0.status == .uncertain }.count }
-    var missing: [ImportRow] { rows.filter { $0.status == .missing } }
-    var found: Int { confident + uncertain }
-    /// Spotify's embed page stops at 100 tracks.
-    var mayBeTruncated: Bool { total >= 100 }
-}
-
 enum SearchScope: String, CaseIterable {
     case tracks, albums
     var title: String { self == .tracks ? "Tracks" : "Albums" }
@@ -193,41 +166,18 @@ final class HarvesterStore {
         defer { isSearching = false }
         do {
             let playlist = try await SpotifyImport.fetch(id: id)
-            var state = PlaylistImport(name: playlist.name, total: playlist.tracks.count)
-            playlistImport = state
+            playlistImport = PlaylistImport(name: playlist.name, total: playlist.tracks.count)
             searchError = nil
             let client = client
-            var rows: [Int: ImportRow] = [:]
-            await withTaskGroup(of: (Int, MatchResult?).self) { group in
-                var next = 0
-                func addNext() {
-                    guard next < playlist.tracks.count else { return }
-                    let index = next, wanted = playlist.tracks[index]
-                    next += 1
-                    group.addTask {
-                        let first = wanted.artists.split(separator: ",").first.map(String.init) ?? wanted.artists
-                        // Bounded: one track that always errors must not stall the whole import.
-                        let items = (try? await withReconnect(maxAttempts: 6) {
-                            try await client.searchTracks("\(first) \(wanted.title)", limit: 10).items
-                        }) ?? []
-                        return (index, TrackMatcher.rank(for: wanted, in: items))
-                    }
-                }
-                for _ in 0..<4 { addNext() }
-                for await (index, result) in group {
-                    if Task.isCancelled { group.cancelAll(); break }
-                    let wanted = playlist.tracks[index]
-                    let status: ImportStatus = result.map { $0.confidence == .confident ? .confident : .uncertain } ?? .missing
-                    rows[index] = ImportRow(id: index, source: wanted, match: result?.track, status: status)
-                    state.rows = rows.keys.sorted().compactMap { rows[$0] }
-                    playlistImport = state
-                    trackResults = state.rows.compactMap(\.match)
-                    addNext()
-                }
+            let result = try await PlaylistImporter.run(playlist, search: { query in
+                // Bounded: one track that always errors must not stall the whole import.
+                try await withReconnect(maxAttempts: 6) { try await client.searchTracks(query, limit: 10).items }
+            }) { progress in
+                playlistImport = progress
+                trackResults = progress.matches
             }
-            selectedTrackIDs = Set(state.rows.filter { $0.status == .confident }.compactMap { $0.match?.id })
+            selectedTrackIDs = result.confidentTrackIDs
         } catch is CancellationError {
-            playlistImport = nil
         } catch SpotifyError.unreadable {
             playlistImport = nil
             searchError = "Couldn't read that playlist. Private playlists can't be imported; make it public and try again."
@@ -240,8 +190,8 @@ final class HarvesterStore {
     // MARK: Import review
 
     func selectConfidentImports() {
-        guard let rows = playlistImport?.rows else { return }
-        selectedTrackIDs = Set(rows.filter { $0.status == .confident }.compactMap { $0.match?.id })
+        guard let playlistImport else { return }
+        selectedTrackIDs = playlistImport.confidentTrackIDs
     }
 
     func deselectDownloadedImports() {
