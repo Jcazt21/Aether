@@ -4,6 +4,7 @@ import CoreGraphics
 import Cosmos
 import Foundation
 import HiFiClient
+import OSLog
 import Observation
 import TagKit
 
@@ -175,6 +176,7 @@ final class PlayerModel {
     }
 
     private func streamFailed(_ error: any Error) {
+        Log.player.error("preview interrupted: \(error, privacy: .private)")
         guard let id = previewingTrackID else { return }
         previewFailure = (id, "Preview interrupted. Press play to try again. (\(error.localizedDescription))")
     }
@@ -182,7 +184,7 @@ final class PlayerModel {
     func toggle() {
         previewFailure = nil
         if current == nil, let url = queue.current { load(url, autoplay: true); return }
-        try? engine.toggle()
+        do { try engine.toggle() } catch { Log.player.error("play/pause failed: \(error, privacy: .private)") }
     }
 
     func next() {
@@ -224,6 +226,7 @@ final class PlayerModel {
             _ = try engine.load(url, bitDepth: probe?.bitDepth)
             if autoplay { try engine.play() }
         } catch {
+            Log.player.error("couldn't open track: \(error, privacy: .private)")
             current = nil
             return
         }

@@ -3,6 +3,7 @@ import Cosmos
 import Foundation
 import Harvester
 import HiFiClient
+import OSLog
 import Observation
 import UserNotifications
 
@@ -209,7 +210,12 @@ final class HarvesterStore {
     }
 
     func loadAlbum(_ album: TidalAlbum) async -> [TidalTrack] {
-        (try? await withReconnect { try await client.album(id: album.id).tracks }) ?? []
+        do {
+            return try await withReconnect { try await client.album(id: album.id).tracks }
+        } catch {
+            Log.harvester.error("album load failed: \(error, privacy: .private)")
+            return []
+        }
     }
 
     // MARK: Queue
@@ -237,10 +243,18 @@ final class HarvesterStore {
     func relocate(_ moves: [FileMove]) async {
         for move in moves { await historyStore.relocate(from: move.from, to: move.to) }
         history = await historyStore.all()
-        if preferences.rekordboxXMLEnabled {
-            let entries = history
-            let url = preferences.rekordboxXMLURL
-            await Task.detached(priority: .utility) { try? RekordboxXML.write(entries: entries, to: url) }.value
+        await exportRekordbox()
+    }
+
+    private func exportRekordbox() async {
+        guard preferences.rekordboxXMLEnabled else { return }
+        let entries = history
+        let url = preferences.rekordboxXMLURL
+        do {
+            try await Task.detached(priority: .utility) { try RekordboxXML.write(entries: entries, to: url) }.value
+        } catch {
+            Log.harvester.error("rekordbox export failed: \(error, privacy: .private)")
+            notice = Notice(title: "Couldn't update the rekordbox XML", message: error.localizedDescription)
         }
     }
 
@@ -304,11 +318,7 @@ final class HarvesterStore {
             let entry = HistoryEntry(request: job.request, result: result)
             await historyStore.append(entry)
             history.insert(entry, at: 0)
-            if preferences.rekordboxXMLEnabled {
-                let entries = history
-                let url = preferences.rekordboxXMLURL
-                Task.detached(priority: .utility) { try? RekordboxXML.write(entries: entries, to: url) }
-            }
+            await exportRekordbox()
         }
         if case .failed = event.phase { batchFailed += 1 }
         if event.phase.isTerminal || event.phase == .queued { await persistQueueAndActivity() }

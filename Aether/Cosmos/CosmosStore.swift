@@ -1,5 +1,6 @@
 import Cosmos
 import Foundation
+import OSLog
 import Observation
 import TagKit
 
@@ -100,7 +101,10 @@ final class CosmosStore {
     private func write(_ tags: [(URL, TrackTags)]) async -> [URL] {
         let failed = await Task.detached(priority: .userInitiated) {
             tags.compactMap { url, tags -> URL? in
-                do { try TagIO.write(tags, to: url); return nil } catch { return url }
+                do { try TagIO.write(tags, to: url); return nil } catch {
+                    Log.cosmos.error("tag write failed: \(error, privacy: .private)")
+                    return url
+                }
             }
         }.value
         await rescan()
@@ -140,7 +144,11 @@ final class CosmosStore {
             folders = result.folders.map { name in FolderSummary(name: name, count: result.items.count { $0.folder == name }) }
             let snapshot = result.items
             let index = paths.index
-            Task.detached(priority: .utility) { try? IndexStore.save(snapshot, root: root, to: index) }
+            Task.detached(priority: .utility) {
+                do { try IndexStore.save(snapshot, root: root, to: index) } catch {
+                    Log.cosmos.error("index save failed: \(error, privacy: .private)")
+                }
+            }
         } while scanQueued
         isScanning = false
     }

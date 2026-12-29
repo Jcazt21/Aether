@@ -350,14 +350,19 @@ public final class PlaybackEngine {
         let resumeAt = currentTime
         let wasPlaying = state == .playing
         engine.disconnectNodeOutput(player)
-        try? engine.connectNode(player, to: engine.mainMixerNode, format: file.processingFormat)
-        engine.prepare()
-        if wasPlaying {
-            try? engine.start()
-            seek(to: resumeAt)
-            try? player.playAudio()
-        } else {
-            startFrame = AVAudioFramePosition(resumeAt * file.processingFormat.sampleRate)
+        do {
+            try engine.connectNode(player, to: engine.mainMixerNode, format: file.processingFormat)
+            engine.prepare()
+            if wasPlaying {
+                try engine.start()
+                seek(to: resumeAt)
+                try player.playAudio()
+            } else {
+                startFrame = AVAudioFramePosition(resumeAt * file.processingFormat.sampleRate)
+            }
+        } catch {
+            Self.log.error("rebuild after device change failed: \(error, privacy: .private)")
+            state = .paused
         }
     }
 

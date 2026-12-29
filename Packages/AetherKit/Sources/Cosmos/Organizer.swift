@@ -1,4 +1,5 @@
 public import Foundation
+import OSLog
 public import TagKit
 
 public struct FileMove: Codable, Sendable, Equatable {
@@ -103,13 +104,18 @@ public actor MoveJournal {
             return (try? encoder.encode(line)).flatMap { String(data: $0, encoding: .utf8) }
         }.map { $0 + "\n" }.joined()
         guard let data = text.data(using: .utf8), !data.isEmpty else { return }
-        if let handle = try? FileHandle(forWritingTo: fileURL) {
-            defer { try? handle.close() }
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: data)
-        } else {
-            try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? data.write(to: fileURL)
+        do {
+            if FileManager.default.fileExists(atPath: fileURL.path) {
+                let handle = try FileHandle(forWritingTo: fileURL)
+                defer { try? handle.close() }
+                try handle.seekToEnd()
+                try handle.write(contentsOf: data)
+            } else {
+                try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try data.write(to: fileURL)
+            }
+        } catch {
+            Logger(subsystem: "com.jazar.Aether", category: "cosmos").error("move journal write failed: \(error, privacy: .private)")
         }
     }
 }

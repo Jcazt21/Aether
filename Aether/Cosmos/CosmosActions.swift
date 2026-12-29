@@ -3,6 +3,7 @@ import Convert
 import Cosmos
 import FlacKit
 import Foundation
+import OSLog
 import TagKit
 
 extension CosmosStore {
@@ -122,6 +123,7 @@ extension CosmosStore {
 
     /// Says what failed. Files a failed batch couldn't put back are still journaled and followed.
     private func report(_ error: any Error, title: String, reason: String) async {
+        Log.cosmos.error("\(reason, privacy: .public) failed: \(error, privacy: .private)")
         if let partial = error as? PartialMoveError {
             await journal.record(partial.stranded, reason: "partial-\(reason)")
             onRelocated?(partial.stranded)

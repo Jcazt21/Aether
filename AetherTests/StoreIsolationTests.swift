@@ -41,3 +41,19 @@ import Testing
         #expect(store.notice == nil)
     }
 }
+
+@MainActor
+@Suite struct RekordboxExportTests {
+    @Test func failedExportIsReported() async throws {
+        let env = try TestEnvironment()
+        // A folder with something in it where the XML file should go: the write has to fail.
+        let blocked = env.root.appending(path: "rekordbox.xml")
+        try FileManager.default.createDirectory(at: blocked.appending(path: "inside"), withIntermediateDirectories: true)
+        env.preferences.rekordboxXMLEnabled = true
+        let store = HarvesterStore(preferences: env.preferences, paths: env.paths)
+
+        await store.relocate([])
+
+        #expect(store.notice != nil)
+    }
+}

@@ -1,5 +1,6 @@
 import Harvester
 import HiFiClient
+import OSLog
 import SwiftUI
 
 /// Genre tiles shown on the search tab before anything is typed. Genres from the user's own downloads come first,
@@ -45,8 +46,13 @@ struct GenreRoute: Hashable { let name: String }
 
     static func playlists(for genre: String, store: HarvesterStore) async -> [TidalPlaylist] {
         if let hit = cache[genre] { return hit }
-        guard let found = try? await withReconnect(operation: { try await store.currentClient.searchPlaylists(genre) })
-        else { return [] }
+        let found: [TidalPlaylist]
+        do {
+            found = try await withReconnect { try await store.currentClient.searchPlaylists(genre) }
+        } catch {
+            if !(error is CancellationError) { Log.harvester.error("genre playlists failed: \(error, privacy: .private)") }
+            return []
+        }
         let sorted = found.filter(\.isEditorial) + found.filter { !$0.isEditorial }
         cache[genre] = sorted
         return sorted
@@ -174,8 +180,11 @@ struct PlaylistTracksView: View {
             .navigationTitle(playlist.title)
             .navigationSubtitle(playlist.numberOfTracks.map { "\($0) tracks" } ?? "")
             .task {
-                let found = try? await withReconnect { try await store.currentClient.playlistTracks(uuid: playlist.uuid) }
-                if let found { tracks = found }
+                do {
+                    tracks = try await withReconnect { try await store.currentClient.playlistTracks(uuid: playlist.uuid) }
+                } catch {
+                    if !(error is CancellationError) { Log.harvester.error("playlist load failed: \(error, privacy: .private)") }
+                }
             }
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
